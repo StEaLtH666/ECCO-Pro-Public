@@ -2352,8 +2352,8 @@ RMP26A = Entry(
 )
 # rmp26b (pull request 95, honest core re-seal of 26 Dec 2026: the text round that came after the rmp26a seal; _rmp26b_scope.py): appended at the end of the chain, so its parent is rmp26a.
 # CHAIN-PINNED edit: deployment/ha-manifest.yaml only, six pairs that each replace ONE comment line with another comment line (the final inverter wording of the alarms and the dongle-lost notice, the quiet rule of the readiness-lost warning described
-# as it now is, the word recovery mode); no key, value or stanza changes. TWO FROZEN edits (PEX, wording only): the fallback status package (the drift_export text says ECCO's own export setting in Manual Controls, not a box on the inverter screen) and the matching
-# safe diagnostic step of registry/health_reason_codes.yaml. ADDED: the scope module. ZERO firmware, ecco_core or Modbus operation (the only registry data touched is that one reason-code sentence) or write of any kind; nothing is installed.
+# as it now is, the word recovery mode); no key, value or stanza changes. THREE FROZEN edits (PEX, wording only): the fallback status package (the drift_export text says ECCO's own export setting in Manual Controls, not a box on the inverter screen) and the matching
+# safe diagnostic step of registry/health_reason_codes.yaml, and the FB-B3 subline pin of home-assistant/tests/test_ecco_shadow_check_ux.py (it reads the status package as of pub0). ADDED: the scope module. ZERO firmware, ecco_core or Modbus operation (the only registry data touched is that one reason-code sentence) or write of any kind; nothing is installed.
 RMP26B = Entry(
     id="rmp26b", pr="RMP26B", commit="unmerged",
     reverts=dict(_rmp26b.PINNED_REVERTERS),
@@ -2364,9 +2364,10 @@ RMP26B = Entry(
     frozen_checkpoints={   # sha256 (LF) of each frozen file after rmp26b; before it, ui5e's declared state of the status package and fsw1's of the reason codes (as of rmp26a)
         _rmp26b.STATUS_REL: "4f2a4e748bfe74fb736335583fe964f0eab51b48b6bfaea1a43684ac1c8bf986",
         _rmp26b.REASON_CODES_REL: "71b407b35564173ef7c0a55ee1221a3500c633d65af28b3e7c411c586ed535fb",
+        _rmp26b.SHTEST_REL: "0f8b4f1dae805b0713512746dc723cdb75b16710a44c3c65461b81fb58fe3036",
     },
     # _pex.fingerprint(RMP26B): hashes its parent rmp26a's fingerprint and every declaration above
-    fingerprint="b7f3eb7e12b4b3e54e574378b84f3160d076b58dde55e481dbde99e2d97c4482",
+    fingerprint="7d7370175939e8bc67202eef22f04719474a8b42afb9b5aca8a3d31d17954014",
     note="the pull request 95 core re-seal for the text round: comment lines of the manifest (final inverter wording of the alarms and the dongle-lost notice, the readiness-lost quiet rule as it now is, the word recovery mode) and two sentences "
          "(the drift_export status text and its reason-code step say that the export mode is ECCO's own setting, not a box on the inverter screen); wording only, no frozen logic changed; ZERO firmware, Modbus operation or write; nothing installed",
 )

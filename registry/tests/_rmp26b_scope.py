@@ -9,6 +9,8 @@ CHAIN-PINNED edit: deployment/ha-manifest.yaml, six pairs. Every pair replaces O
       the token name RESTORE_MODE_NOT_FULL and every entity name stay as they are.
 FROZEN (pub0 target) edits, one pair each, wording only:
   - home-assistant/packages/ecco_fallback_status.yaml: the text of the drift_export status says that the export mode named there is ECCO's own export setting in Manual Controls and not a box on the inverter screen;
+  - home-assistant/tests/test_ecco_shadow_check_ux.py: ONE pair. The suite pins the subline template of the status package to its FB-B3 sha256; the sentence above moved that template on purpose, so the pin now reads the package AS OF pub0
+    (_pex.as_of_pub0, the PEX way) and keeps its FB-B3 value; no check is loosened and no digest is changed;
   - registry/health_reason_codes.yaml: the safe diagnostic step of the matching reason code says the same. Neither sentence changes the status code, a reason code, a count or any logic; their first words and their meaning are as before.
 ADDED: this module only (listed in ADDED_FILES).
 ZERO firmware, ecco_core or Modbus operation (the only registry data touched is the one reason-code sentence above); no write of any kind; nothing installed. Not edited here: the Real House card and artwork, any alert level (the 11 kW import alert stays a WARNING), every safety gate
@@ -172,6 +174,34 @@ def add_rmp26b_reason_codes(text: str) -> str:
     return _apply(text, REASONS_EDITS, REASON_CODES_REL)
 
 
+# ---- (PEX frozen edit) home-assistant/tests/test_ecco_shadow_check_ux.py ----
+SHTEST_REL = 'home-assistant/tests/test_ecco_shadow_check_ux.py'
+SHTEST_EDITS = (
+    (_blk(r"""
+_b3_sub_private = template_entities(load_text(_pub0.""" r"""private_view_edited(   # PUB0: the private template's pin, same line edit
+    "home-assistant/packages/ecco_fallback_status.yaml", text, {SUB_LINE_ELIF[:-1]: None})))["ecco_fallback_status"]["attributes"]["subline"]
+"""),
+     _blk(r"""
+_b3_sub_private = template_entities(load_text(_pub0.""" r"""private_view_edited(   # PUB0: the private template's pin, same line edit
+    "home-assistant/packages/ecco_fallback_status.yaml", _pex.as_of_pub0("home-assistant/packages/ecco_fallback_status.yaml", text),   # PEX (rmp26b): the FB-B3 subline pin reads the package AS OF pub0
+    {SUB_LINE_ELIF[:-1]: None})))["ecco_fallback_status"]["attributes"]["subline"]
+""")),
+)
+
+
+def pre_rmp26b_shtest(text: str) -> str:
+    """home-assistant/tests/test_ecco_shadow_check_ux.py with exactly rmp26b's edit undone (a frozen reverter of chain entry rmp26b, PEX): its text as of rmp26a."""
+    return _revert(text, SHTEST_EDITS, SHTEST_REL)
+
+
+pre_rmp26b_shtest.edits = SHTEST_EDITS   # the PEX contract: a reverter exposes its exact (before, after) pairs
+
+
+def add_rmp26b_shtest(text: str) -> str:
+    """Applies rmp26b's home-assistant/tests/test_ecco_shadow_check_ux.py edit to the text as of rmp26a (the round trip)."""
+    return _apply(text, SHTEST_EDITS, SHTEST_REL)
+
+
 # The chain-pinned files this entry edits, with their reverters (the chain entry's reverts).
 PINNED_REVERTERS = {
     MANIFEST_REL: pre_rmp26b_manifest,
@@ -181,4 +211,5 @@ PINNED_REVERTERS = {
 FROZEN_REVERTERS = {
     STATUS_REL: pre_rmp26b_status,
     REASON_CODES_REL: pre_rmp26b_reason_codes,
+    SHTEST_REL: pre_rmp26b_shtest,
 }
