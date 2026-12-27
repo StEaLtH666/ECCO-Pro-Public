@@ -21,10 +21,11 @@ THE RULES NOW:
                              CHECKING, ECCO will not end it, END FREE POWER - RESTORE NOW.
   [4] mutation               each new rule is needed (section [M]; every mutant is caught by a case of this suite).
 
-ROUND 13 (27 Dec 2026 evening; review finding RSF8-1 of the re-check of round 12; section [7], the cases fail against the files of round 12):
+ROUND 13 (27 Dec 2026 evening; review findings RSF8-1 and RSF8-2 of the re-check of round 12; sections [7] and [8], the cases fail against the files of round 12):
   RSF8-1  a press that Home Assistant sees while it is starting (before its automations are attached), after ECCO's own run has ended, leaves no ENDED and no FOREIGN note and the booking says STARTED: a press LATER than the
           booking record's own last change (plus 1 s) with a lease flag that turned on at or after it is a later run (guard: later_run, the note FOREIGN written at a Home Assistant start and at the guard's next trigger; the
           answer to Off reads the note). A refused second press during ECCO's own run is not hit. Stated cost: a refused press followed by a link blip.
+  RSF8-2  the answer to Off with a lease flag that reads neither on nor off (unavailable, unknown) and a booking that is not STARTED (or STARTED but over) is CHECKING, not the plain OK, in words that say ECCO cannot read the flag.
 
 Test-only. No Home Assistant, no network, no hardware. I/O: reads repo files.
 """
@@ -541,8 +542,8 @@ def off_unit(status, lease, note="", op="off", pk=None, booking_text=None):
         w.set(STATUS, "ACTIVE - VERIFIED OK; 155A grid charge")
         w.set(ENDS_AT, S.local_str(B + 3600))
         w.set(ACTIVE, "on")
-    elif lease == "unavailable":
-        w.set(ACTIVE, "unavailable")
+    elif lease in ("unavailable", "unknown"):
+        w.set(ACTIVE, lease)
     w.set(OPFLAG, op)
     run(w, 5)
     return off(ha, w), w, d
@@ -634,6 +635,11 @@ check("[RSF8-1] the guard header, SAFETY.md and the contract say that a press of
       "Round 13 (RSF8-1" in GUARD_HDR and "LATER than the booking record's own last change" in GUARD_HDR and "STATED COST: a refused second press followed by a short link drop" in GUARD_HDR
       and "A press that Home Assistant sees while it is still starting" in SAFETY and "later than the moment it marked ECCO's own run" in SAFETY and "ECCO can take it for a later run and leave its own run alone" in SAFETY
       and "Round 13 (27 Dec 2026 evening" in CONTRACT and "RSF8-1" in CONTRACT and "later than the booking record's own last change" in CONTRACT and "Stated cost: a refused second press followed by a short link drop" in CONTRACT, "")
+_unreadable_len = len(off_unit("BOOKED", "unavailable", "", "off")[0])
+check("[RSF8-2] SAFETY.md, the permission comment and the contract say that the Off answer is CHECKING, never the plain OK, while ECCO cannot read the lease flag and has not proved a run of its own; the length in the contract is the real one",
+      "If you tap Off while ECCO cannot read just now whether a run is going on" in SAFETY and "the answer also says CHECKING and never the plain OK" in SAFETY and "the plain OK stays only while the dongle's flag reads off and nothing is being started" in SAFETY
+      and "RSF8-2 (round 13): a lease flag that reads neither on nor off" in PERM_TEXT and "promises nothing and gets the plain OK" not in PERM_TEXT
+      and "(b) RSF8-2, and round 12 (b) stated in full" in CONTRACT and "ECCO cannot read just now whether a run is going on" in CONTRACT and f"({_unreadable_len} characters, limit 255)" in CONTRACT, f"{_unreadable_len}")
 
 
 def shared_id_world(pk=None):
@@ -783,6 +789,59 @@ for order, user, want in (("new", None, "CHECKING"), ("new", OWNER, "CHECKING"),
     ans = off(ha, w)
     check(f"[RSF8-1 unit, the owner taps Off, booking STARTED, order {order!r}{', by the owner' if user else ''}] the answer is {want}" + (" and says that ECCO will not end it and names END FREE POWER - RESTORE NOW" if want == "CHECKING" else " (ECCO's own run: nothing shows a later run)"),
           is_checking(ans) if want == "CHECKING" else ans.startswith("ENDING"), ans)
+
+
+# ===========================================================================================================================
+print("[8] RSF8-2 (round 13): the Off answer never says the plain OK while the dongle's lease flag cannot be read and ECCO has not proved that a run of its own is going on")
+ANSWER_UNREADABLE = ("cannot read just now whether a run is going on", "will not end it", "END FREE POWER - RESTORE NOW")
+
+
+def is_unreadable_checking(ans):
+    return ans.startswith("CHECKING") and "ENDING" not in ans and all(x in ans for x in ANSWER_UNREADABLE) and len(ans) <= 255 and "OK - the Free Power" not in ans
+
+
+for status, lease, note, op, why in (
+        ("BOOKED", "unavailable", FOREIGN, "off", "BOOKED with the FOREIGN note (the write of the press identity failed), the lease flag reads unavailable (a link blip)"),
+        ("BOOKED", "unknown", FOREIGN, "off", "BOOKED with the FOREIGN note, the lease flag reads unknown"),
+        ("BOOKED", "unavailable", "", "off", "BOOKED without a note, the lease flag reads unavailable"),
+        ("BOOKED", "unknown", "", "off", "BOOKED without a note, the lease flag reads unknown"),
+        ("CANCELLED", "unavailable", "", "off", "CANCELLED, the lease flag reads unavailable"),
+        ("CANCELLED", "unknown", "", "off", "CANCELLED, the lease flag reads unknown"),
+        ("JUDGED", "unavailable", "", "off", "JUDGED, the lease flag reads unavailable"),
+        ("STARTED", "unavailable", NOTE, "off", "STARTED with the ENDED note (over), the lease flag reads unavailable"),
+        ("STARTED", "unknown", FOREIGN, "off", "STARTED with the FOREIGN note (over), the lease flag reads unknown"),
+        ("BOOKED", "unavailable", FOREIGN, "on", "BOOKED with the FOREIGN note, the lease flag reads unavailable and the dongle's operation flag is on")):
+    ans, w, d = off_unit(status, lease, note, op)
+    check(f"[Off, {why}] the answer is CHECKING, says that ECCO cannot read just now whether a run is going on and will not end it, names END FREE POWER - RESTORE NOW, never the plain OK, at most 255 characters", is_unreadable_checking(ans), ans)
+ans, w, d = off_unit("JUDGED", "unavailable", booking_text="")
+check("[Off, no booking record at all, the lease flag reads unavailable] the answer is CHECKING, not the plain OK", is_unreadable_checking(ans), ans)
+for status, lease, note, want, why in (
+        ("STARTED", "unavailable", "", "ENDING", "STARTED, no note, the lease flag reads unavailable (ECCO's own run, proved; the guard presses End as soon as the flag reads again): ENDING (control)"),
+        ("STARTED", "unknown", "", "ENDING", "STARTED, no note, the lease flag reads unknown: ENDING (control)"),
+        ("BOOKED", "off", "", "OK - the Free Power permission is OFF", "BOOKED, the lease flag reads off: the plain OK (control)"),
+        ("STARTED", "off", NOTE, "OK - the Free Power permission is OFF", "STARTED with the ENDED note, the lease flag reads off: the plain OK (control)")):
+    ans, w, d = off_unit(status, lease, note, "off")
+    check(f"[Off, {why}] the answer starts with {want!r}", ans.startswith(want), ans)
+for lease in ("on", "off"):
+    ans, w, d = off_unit("BOOKED", lease, FOREIGN, "on")
+    check(f"[Off, BOOKED with the FOREIGN note, the lease flag reads {lease} and a start is under way] the readable words stay (a run is going on, or a start is under way), no word of an unreadable flag", is_checking(ans) and "cannot read" not in ans and "going on, or a start is under way" in ans, ans)
+
+
+def helper_failed_blip_off(dt=100.0, pk=None):
+    """RSF8-2 chain, real packages: the write of the press identity fails (BOOKED with the FOREIGN note), ECCO's own run is going on at P0 + `dt`, a short link drop makes the lease flag unavailable, the owner taps Off."""
+    w, ha, d, P0 = helper_failed_world(pk)
+    w.run_until(P0 + dt)
+    d.set_offline(w.t + 1.0, w.t + 25.0)
+    w.run_until(w.t + 8.0)
+    before = (w.state(BOOKING).split(";")[0], w.state(REASON), w.state(ACTIVE), d.active)
+    return w, d, before, off(ha, w), P0
+
+
+w, d, before, ans, P0 = helper_failed_blip_off()
+check("(setup, RSF8-2) the helper write failed (BOOKED with the FOREIGN note), ECCO's own run is active on the dongle and the lease flag reads unavailable (a link blip)", before[0] == "BOOKED" and before[1] == FOREIGN_E2E and before[2] == "unavailable" and before[3] is True, str(before))
+check("[RSF8-2, the helper write failed, a short link blip, the owner taps Off while ECCO's own run is going on and not proved] the answer is CHECKING, says that ECCO cannot read just now whether a run is going on and will not end it, names END FREE POWER - RESTORE NOW (never the plain OK)", is_unreadable_checking(ans), ans)
+w.run_until(P0 + 700.0)
+check("[RSF8-2, the same] ECCO ended nothing: no End press, the run is still going on after the link returned (the answer told the truth)", len(d.end_presses) == 0 and w.state(ACTIVE) == "on", f"{len(d.end_presses)} {w.state(ACTIVE)}")
 
 
 # ===========================================================================================================================
@@ -943,9 +1002,31 @@ def case_later_start(pk, bad):
             bad.append(f"RSF8-1 the clearing automation writes the wrong note at a Home Assistant start for the order {order!r}: {w.state(REASON)!r}, wanted {want!r}")
 
 
+def case_off_unreadable(pk, bad):
+    for status, lease, note, op in (("BOOKED", "unavailable", FOREIGN, "off"), ("BOOKED", "unknown", FOREIGN, "off"), ("BOOKED", "unavailable", "", "off"), ("BOOKED", "unknown", "", "off"), ("CANCELLED", "unknown", "", "off"),
+                                    ("JUDGED", "unavailable", "", "off"), ("STARTED", "unavailable", NOTE, "off"), ("STARTED", "unknown", FOREIGN, "off"), ("BOOKED", "unavailable", FOREIGN, "on")):
+        ans, w, d = off_unit(status, lease, note, op, pk=pk)
+        if not is_unreadable_checking(ans):
+            bad.append(f"RSF8-2 the Off answer is not the CHECKING of an unreadable lease flag ({status}, lease {lease}, note {note[:8]!r}, op {op}): {ans[:40]}")
+    for lease in ("on", "off"):
+        ans, w, d = off_unit("BOOKED", lease, FOREIGN, "on", pk=pk)
+        if not (is_checking(ans) and "cannot read" not in ans and "going on, or a start is under way" in ans):
+            bad.append(f"RSF8-2 a readable lease flag ({lease}) gets other words than a run going on or a start under way: {ans[:40]}")
+    for status, lease, want in (("STARTED", "unavailable", "ENDING"), ("STARTED", "unknown", "ENDING"), ("BOOKED", "off", "OK")):
+        ans, w, d = off_unit(status, lease, "", "off", pk=pk)
+        if not ans.startswith(want):
+            bad.append(f"RSF8-2 the control answer changed ({status}, lease {lease}): {ans[:40]}")
+
+
+def case_helper_blip(pk, bad):
+    w, d, before, ans, P0 = helper_failed_blip_off(pk=pk)
+    if not is_unreadable_checking(ans):
+        bad.append(f"RSF8-2 the Off answer after a helper write failure and a link blip is not the CHECKING of an unreadable flag: {ans[:40]}")
+
+
 CASES = {"end_note": case_end_note, "end_note_only": case_end_note_only, "keep": case_keep, "press_note": case_press_note, "mine": case_mine, "notice": case_notice, "stop": case_stop, "stop_person": case_stop_person,
          "stop_unseen": case_stop_unseen, "restart": case_restart, "restart_unseen": case_restart_unseen, "restart_link": case_restart_link, "refused": case_refused, "off_answers": case_off_answers,
-         "later": case_later, "later_notice": case_later_notice, "boot": case_boot, "later_off": case_later_off, "later_note": case_later_note, "later_start": case_later_start}
+         "later": case_later, "later_notice": case_later_notice, "boot": case_boot, "later_off": case_later_off, "later_note": case_later_note, "later_start": case_later_start, "off_unreadable": case_off_unreadable, "helper_blip": case_helper_blip}
 
 
 def battery(guard=None, perm=None, cases=None) -> list[str]:
@@ -987,13 +1068,21 @@ GM = [
     ("the clearing automation notes a lease that began BEFORE the press at a start (RSF8-1)", "bts > 0 and pts > bts + 1 and lts > 0 and lts >= pts - 1 -%}", "bts > 0 and pts > bts + 1 and lts > 0 -%}", ("later_start",)),
 ]
 PMUT = [
-    ("the Off answer for a run that is not proved to be ECCO's is not built (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ false }}", ("off_answers",)),
-    ("the Off answer ignores the lease flag (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", ("off_answers",)),
-    ("the Off answer says ENDING for a STARTED booking that is over (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease == 'on' and st != 'STARTED') or starting_foreign }}", ("off_answers",)),
-    ("the Off answer for a booking that is over needs the lease flag on (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease == 'on' and st != 'STARTED') or (over and lease == 'on') or starting_foreign }}", ("off_answers",)),
-    ("the Off answer ignores a start of a foreign press that is under way (RSF7-3)", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') }}", ("off_answers",)),
+    ("the Off answer for a run that is not proved to be ECCO's is not built (RSF7-3)", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ false }}", ("off_answers",)),
+    ("the Off answer ignores the lease flag (RSF7-3)", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", ("off_answers",)),
+    ("the Off answer says ENDING for a STARTED booking that is over (RSF7-3)", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease != 'off' and st != 'STARTED') or starting_foreign }}", ("off_answers",)),
+    ("the Off answer for a booking that is over needs the lease flag on (RSF7-3)", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease != 'off' and st != 'STARTED') or (over and lease == 'on') or starting_foreign }}", ("off_answers",)),
+    ("the Off answer ignores a start of a foreign press that is under way (RSF7-3)", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') }}", ("off_answers",)),
     ("the Off answer takes a note of ANOTHER booking for this one (RSF7-3)", "{%- set over = st == 'STARTED' and rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] -%}", "{%- set over = st == 'STARTED' and rs.startswith(('ENDED;', 'FOREIGN;')) -%}", ("off_answers",)),
-    ("the new Off answer says ENDING (RSF7-3)", "value: \"CHECKING - the Free Power permission is OFF and a run is going on, or a start is under way,", "value: \"ENDING - the Free Power permission is OFF and a run is going on, or a start is under way,", ("off_answers",)),
+    ("the new Off answer says ENDING (RSF7-3)", "-%}CHECKING - the Free Power permission is OFF and a run is going on, or a start is under way,", "-%}ENDING - the Free Power permission is OFF and a run is going on, or a start is under way,", ("off_answers",)),
+    ("the Off answer says the plain OK while the lease flag cannot be read (RSF8-2)", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", ("off_unreadable", "helper_blip")),
+    ("only an unavailable lease flag counts as unreadable, an unknown one gets the plain OK (RSF8-2)", "{{ (lease != 'off' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", "{{ ((lease == 'on' or lease == 'unavailable') and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}", ("off_unreadable",)),
+    ("an unreadable lease flag gets the words of a run that is going on (RSF8-2)", "{%- if states('binary_sensor.ecco_clock_dongle_free_power_active') in ['on', 'off'] -%}", "{%- if true -%}", ("off_unreadable", "helper_blip")),
+    ("a readable lease flag gets the words of an unreadable one (RSF8-2)", "{%- if states('binary_sensor.ecco_clock_dongle_free_power_active') in ['on', 'off'] -%}", "{%- if false -%}", ("off_unreadable",)),
+    ("the unreadable-flag answer says ENDING (RSF8-2)", "-%}CHECKING - the Free Power permission is OFF, but ECCO cannot read just now", "-%}ENDING - the Free Power permission is OFF, but ECCO cannot read just now", ("off_unreadable",)),
+    ("the unreadable-flag answer does not say that ECCO will not end it (RSF8-2)", "ECCO has not proved it is its own, ECCO will not end it. To end it yourself", "ECCO has not proved it is its own. To end it yourself", ("off_unreadable",)),
+    ("the unreadable-flag answer does not name the End button (RSF8-2)", "ECCO has not proved it is its own, ECCO will not end it. To end it yourself press END FREE POWER - RESTORE NOW", "ECCO has not proved it is its own, ECCO will not end it.", ("off_unreadable",)),
+    ("the unreadable-flag answer does not say that ECCO cannot read the flag (RSF8-2)", "but ECCO cannot read just now whether a run is going on. If one is,", "but a run may be going on. If one is,", ("off_unreadable",)),
     ("the new Off answer does not name the End button (RSF7-3)", "that ECCO has not proved is its own. ECCO will not end it. To end it yourself press END FREE POWER - RESTORE NOW", "that ECCO has not proved is its own. ECCO will not end it.", ("off_answers",)),
     ("the new Off answer does not say that ECCO will not end it (RSF7-3)", "that ECCO has not proved is its own. ECCO will not end it. To end it yourself", "that ECCO has not proved is its own. To end it yourself", ("off_answers",)),
 ]
@@ -1009,4 +1098,4 @@ if RUN_MUT:
             got = battery(perm=pk_, cases=cases)
             check(f"permission mutant caught: {label}", bool(got), "the battery passed")
 
-T.finish("one booking, one run (RSF7-1, RSF7-2, RSF7-3, RSF8-1)")
+T.finish("one booking, one run (RSF7-1, RSF7-2, RSF7-3, RSF8-1, RSF8-2)")

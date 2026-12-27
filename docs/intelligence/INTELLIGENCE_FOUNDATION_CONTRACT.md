@@ -461,6 +461,11 @@ booking is also over when the start button's last press is later than the bookin
 after that press; the guard presses no End for it, the owner is told as for any run ECCO leaves alone, and the answer to Off says CHECKING and not ENDING. A refused second press during ECCO's own run comes after the lease flag turned on and is not hit. Stated cost:
 a refused second press followed by a short link drop (the lease flag reads unavailable and then on again after the press) looks like a later run, so ECCO then leaves its own run alone (the dongle's status reads REJECTED after a refused press and the guard would press nothing
 anyway). Only stricter: the guard ends fewer runs, never more.
+(b) RSF8-2, and round 12 (b) stated in full: the answer to Off still said the plain OK while ECCO's own run was going on and not proved (a BOOKED booking with the FOREIGN note after a failed write of the press identity, a BOOKED booking without a note, a
+CANCELLED booking) when the dongle's lease flag could not be read (a short link drop: the flag reads unavailable or unknown). Reproduced with the real packages: helper write failed, ECCO's own run active, a link drop, Off: the plain OK. Now, when the lease flag
+reads neither on nor off and the booking is not STARTED (or says STARTED but is over), the answer says CHECKING, that ECCO cannot read just now whether a run is going on, that it will not end a run it has not proved is its own, and names END FREE POWER - RESTORE NOW
+(227 characters, limit 255). A booking that says STARTED and is not over still answers ENDING with an unreadable flag: ECCO proved that run is its own and the guard presses End as soon as the flag reads again and the dongle confirms the run. The plain OK stays only
+while the flag reads off and the dongle is not starting something.
 
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
 minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`

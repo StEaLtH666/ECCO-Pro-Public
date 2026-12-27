@@ -409,6 +409,17 @@ check("with the lease off (the run is over) the answer is the plain OK", w.state
 w, ha = given()
 off(ha, w)
 check("with no booking at all it is the plain OK too", w.state(RESULT).startswith("OK - the Free Power permission is OFF"), w.state(RESULT))
+# RSF8-2 (round 13): a lease flag that cannot be read (a link blip) is no reason for the plain OK while ECCO has not proved that a run of its own is going on
+for flag in ("unavailable", "unknown"):
+    for booking, want in (("BOOKED;1;100;200;3000;60;PRICE", "CHECKING"), ("CANCELLED;1;100;200;3000;60;PRICE", "CHECKING"), ("", "CHECKING"), ("STARTED;1;100;200;3000;60;PRICE", "ENDING")):
+        w, ha = given()
+        if booking:
+            w.set("input_text.ecco_auto_booking_free_power", booking)
+        w.set(f"binary_sensor.{P}free_power_active", flag)
+        off(ha, w)
+        ans = w.state(RESULT)
+        check(f"with the lease flag reading {flag} and the booking {booking[:9] or 'empty'!r} the answer starts with {want} and never with the plain OK" + (" and says that ECCO cannot read just now whether a run is going on, will not end a run it has not proved is its own and names END FREE POWER - RESTORE NOW (255 characters at most)" if want == "CHECKING" else ""),
+              ans.startswith(want) and not ans.startswith("OK -") and (want != "CHECKING" or ("cannot read just now whether a run is going on" in ans and "will not end it" in ans and "END FREE POWER - RESTORE NOW" in ans and len(ans) <= 255)), ans)
 
 # Dump is parked
 w, ha = given()
