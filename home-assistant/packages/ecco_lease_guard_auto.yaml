@@ -65,7 +65,8 @@
 # attached, after ECCO's own run has ended (the lease flag already reads on when the automations start: no off change and no press event reaches them, so no ENDED and no FOREIGN note exists, and the booking still says STARTED).
 # A STARTED booking is then OVER also when the start button's last press is LATER than the booking record's own last change (the moment ECCO's run was marked STARTED: ECCO's own press always comes before that mark) plus one
 # second AND the lease flag turned on at or after that press (a run began with it): see later_run in the guard automation. A refused second press during ECCO's own run comes after the lease flag turned on, so it is not hit.
-# The answer to Off reads the same thing (ecco_auto_permission.yaml). STATED COST: a refused second press followed by a short link drop (the lease flag reads unavailable and then on again after the press) looks like a later
+# The guard writes the note FOREIGN for such a later run (the clearing automation at a Home Assistant start, the guard itself at its next trigger, the minute tick at the latest), so the answer to Off, which reads the note
+# (ecco_auto_permission.yaml never mentions the start button), says CHECKING. STATED COST: a refused second press followed by a short link drop (the lease flag reads unavailable and then on again after the press) looks like a later
 # run, so the guard then leaves ECCO's own run alone and tells the owner (after a refused press the dongle's status reads REJECTED and the guard would press nothing then anyway). Only stricter: the guard ends fewer runs.
 # TWO DIFFERENT THINGS, KEPT APART (decision D-10 of 26 Dec; the same words are in SAFETY.md and in the contract, section 7.1).
 #   1. THE DONGLE'S OWN PROTECTIVE STOPS: its lease timer, its dead-man switch (a safety stop that works by itself when contact is lost), its import ceiling guard, its independent F4 stop and the owner's own End.
@@ -364,6 +365,18 @@ automation:
                   entity_id: input_text.ecco_auto_guard_stop_reason_free_power
                 data:
                   value: "{{ 'FOREIGN;' ~ b_start }}"
+      # RSF8-1 (round 13): a STARTED booking that is over because a press came after ECCO's own run was marked (later_run above) gets the same note, at every trigger of this automation (the minute tick is the backstop; the
+      # clearing automation writes it at a Home Assistant start). The answer to Off reads this note (the permission package never mentions the start button), and it keeps the verdict of this booking stable.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ later_run and not ended_seen and not foreign_seen }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+                data:
+                  value: "{{ 'FOREIGN;' ~ b_start }}"
       # THE STARTED MARK: written here (one writer, in order, before any reason is judged) when a lease turns on inside the window of a booking the arranger made: a STARTING booking (its start was pressed,
       # see the press mark below: the origin record is no longer needed) or a BOOKED one whose origin record still says the arranger booked it AND whose readable press time proves the script's own press (RSF3-2).
       - choose:
@@ -404,7 +417,7 @@ automation:
                     it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it; its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
                     If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
                     {%- elif run_over -%}
-                    A Free Power run is going on after ECCO's own run for this booking had already ended (the dongle's lease flag had read off, or the start button was pressed again after ECCO's own run was marked and a run began with that press): one booking is one run, and this is not a run that ECCO started. ECCO leaves this run alone:
+                    A Free Power run is going on after ECCO's own run for this booking had already ended (the dongle's lease flag had read off): one booking is one run, and this is not a run that ECCO started. ECCO leaves this run alone:
                     it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard keep protecting this run, whoever started it; its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
                     If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
                     {%- else -%}
@@ -702,6 +715,8 @@ automation:
       # must stay refused after a restart or a lease that ends, or an unreadable start-button time could make the next lease look like the script's own.
       # Round 12 (F-1, RSF7-1 and RSF7-2): (3) ONE BOOKING, ONE RUN: when the lease flag turns off, or reads off at a Home Assistant start, while the booking says STARTED, the text becomes ENDED;<booked start> (it replaces whatever
       # stood there: the pending reason is cleared above anyway); while the booking says STARTED an ENDED or FOREIGN note of THIS booking is kept, at a Home Assistant start too. The note of another booking is wiped.
+      # Round 13 (RSF8-1): at a Home Assistant start while the booking says STARTED and the lease flag reads on, a press of the start button that is later than the booking record's last change (plus one second) with a lease flag that
+      # turned on at or after it (a press that Home Assistant saw before its automations were attached) writes FOREIGN;<booked start>: a later run, not ECCO's (the same reading as later_run in the guard automation).
       - action: input_text.set_value
         target:
           entity_id: input_text.ecco_auto_guard_stop_reason_free_power
@@ -713,8 +728,15 @@ automation:
             {%- set held = bk | length == 7 and bk[0] in ['STARTING', 'BOOKED'] -%}
             {%- set started = bk | length == 7 and bk[0] == 'STARTED' -%}
             {%- set run_end = trigger.id == 'lease_off' or (trigger.id == 'start' and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) -%}
+            {%- set bkr = states.input_text.ecco_auto_booking_free_power -%}
+            {%- set bts = as_timestamp(bkr.last_changed, 0) if bkr is not none else 0 -%}
+            {%- set pts = as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) -%}
+            {%- set ls0 = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
+            {%- set lts = as_timestamp(ls0.last_changed, 0) if (ls0 is not none and ls0.state == 'on') else 0 -%}
+            {%- set later = started and bts > 0 and pts > bts + 1 and lts > 0 and lts >= pts - 1 -%}
             {%- if started and run_end -%}ENDED;{{ bk[2] | int(0) }}
             {%- elif started and rs in ['ENDED;' ~ (bk[2] | int(0)), 'FOREIGN;' ~ (bk[2] | int(0))] -%}{{ rs }}
+            {%- elif later -%}FOREIGN;{{ bk[2] | int(0) }}
             {%- else -%}{{ rs if ((starting and trigger.id == 'lease_off' and rs.startswith('RESTART;')) or (held and rs == 'FOREIGN;' ~ (bk[2] | int(0)))) else '' }}{%- endif -%}
       - action: persistent_notification.dismiss
         data:

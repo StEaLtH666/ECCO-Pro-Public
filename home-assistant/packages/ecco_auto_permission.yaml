@@ -765,8 +765,8 @@ script:
                   # with the FOREIGN note of a press that was not ECCO's own start script's, or whose identity write failed so that ECCO's own press looks foreign; a CANCELLED, JUDGED or empty booking with a run going on: the
                   # owner's own run, or a start that began although the booking was cancelled), or a start of such a press is under way (a BOOKED booking with the FOREIGN note and the dongle's operation flag on), or the
                   # booking says STARTED but is OVER (one booking is one run, round 12, F-1: the guard's note ENDED or FOREIGN for this booking, written when ECCO's own run ended or when a later press started another run; round 13,
-                  # RSF8-1: or, with no note at all because the press came while Home Assistant was starting, a press of the start button later than the booking's STARTED mark plus one second and a lease flag that turned on at or after it,
-                  # the same reading as the guard's later_run) and
+                  # RSF8-1: the guard writes the same note FOREIGN for a press that came after ECCO's own run was marked STARTED, with a lease flag that turned on with it, also when Home Assistant saw that press before its automations were attached;
+                  # this package only reads the note and never mentions the start button) and
                   # the lease flag does not read off: ECCO presses no End for any of these, so the answer says CHECKING, that ECCO will not end it, and names the End button. A lease flag that cannot be read with a booking that is
                   # not STARTED promises nothing and gets the plain OK (nothing is known to be going on; the plain OK does not claim that nothing is).
                   - conditions:
@@ -777,13 +777,7 @@ script:
                           {%- set bs = (bk[2] | int(0)) if bk | length == 7 else 0 -%}
                           {%- set rs = states('input_text.ecco_auto_guard_stop_reason_free_power') -%}
                           {%- set lease = states('binary_sensor.ecco_clock_dongle_free_power_active') -%}
-                          {%- set bkr = states.input_text.ecco_auto_booking_free_power -%}
-                          {%- set bts = as_timestamp(bkr.last_changed, 0) if bkr is not none else 0 -%}
-                          {%- set pts = as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) -%}
-                          {%- set ls0 = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
-                          {%- set lts = as_timestamp(ls0.last_changed, 0) if (ls0 is not none and ls0.state == 'on') else 0 -%}
-                          {%- set later = st == 'STARTED' and bts > 0 and pts > bts + 1 and lts > 0 and lts >= pts - 1 -%}
-                          {%- set over = st == 'STARTED' and (rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] or later) -%}
+                          {%- set over = st == 'STARTED' and rs in ['ENDED;' ~ bs, 'FOREIGN;' ~ bs] -%}
                           {%- set starting_foreign = st == 'BOOKED' and rs == 'FOREIGN;' ~ bs and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'on') -%}
                           {{ (lease == 'on' and st != 'STARTED') or (over and lease != 'off') or starting_foreign }}
                     sequence:
