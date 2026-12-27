@@ -2095,11 +2095,11 @@ def busy_day(a: str, spells, end: str, alerts_text: str | None = None, mode: str
     t0 = at_local(a)
     pre = {"input_boolean.ecco_alert_drill_recorded": "on", "input_datetime.ecco_alert_drill_passed_at": LOCAL(t0 - 86400)}
     n = Night(t0=t0, extra_packages=("ecco_alerts",), alerts_text=alerts_text, recovery_mode=mode, pre=pre)
-    if lapse:
-        lapse(n)
     snaps = []
-    for on, off, w in spells:
+    for i, (on, off, w) in enumerate(spells):
         n.run_to(on)
+        if lapse and i == 0:
+            lapse(n)                              # applied when the first spell starts, so a second word and NO_HEADROOM appear together
         s0, b0, _x = tonight(n)
         snaps.append((f"before {on}", s0, set(b0.split(","))))
         n.dongle.overrides[IMPORT_EST] = str(w)
@@ -2192,7 +2192,8 @@ def fp_cross(power: int, nightly_text: str | None = None, then_night: bool = Fal
     n.dongle.lease_kind = "free_power"
     n.dongle.lease_w, n.dongle.solar_w = power, 1500
     n.run_to("12:25")
-    out.update(tonight=tonight(n), told=n.alerts("ALR_GENTLE_NIGHT"), lost=[e for e in n.alerts("ALR_READINESS_LOST") if e.get("event") == "RAISE"], flag=n.st(FP_FLAG), presses=list(n.dongle.presses))
+    out.update(tonight=tonight(n), told=n.alerts("ALR_GENTLE_NIGHT"), lost=[e for e in n.alerts("ALR_READINESS_LOST") if e.get("event") == "RAISE"], flag=n.st(FP_FLAG), presses=list(n.dongle.presses),
+               res=n.result(), att=n.st(ATTEMPT), clean=n.clean(), clean_txt=clean_detail(n))
     if then_night:
         n.dongle.lease_kind = None
         n.run_to("00:45", day_offset=2)
@@ -2202,10 +2203,10 @@ def fp_cross(power: int, nightly_text: str | None = None, then_night: bool = Fal
 
 for _kw_, _w_ in (("3 kW", 3000), ("8 kW", 8000)):
     _f = fp_cross(_w_, then_night=(_w_ == 3000))
-    print(f"  NOTE     8.14 Free Power {_kw_} through 12:00: result {_f['n'].result()[:50]!r} (before {_f['r0'][:30]!r}), tonight {_f['tonight'][0]} {_f['tonight'][1]}, told {len(_f['told'])}, readiness-lost {len(_f['lost'])}")
+    print(f"  NOTE     8.14 Free Power {_kw_} through 12:00: result {_f['res'][:50]!r} (before {_f['r0'][:30]!r}), tonight {_f['tonight'][0]} {_f['tonight'][1]}, told {len(_f['told'])}, readiness-lost {len(_f['lost'])}")
     check(f"8.14 Free Power at {_kw_} from 11:20 through the 12:00 slot start to 12:25: the flag is on, nothing was written or recorded (result and attempt unchanged), no phone message (INFO or warning), nothing pressed, tonight still reads NOT_READY, the model is clean",
-          _f["flag"] == "on" and _f["n"].result() == _f["r0"] and _f["n"].st(ATTEMPT) == _f["a0"] and _f["told"] == [] and _f["lost"] == [] and _f["presses"] == [] and _f["tonight"][0] == "NOT_READY" and _f["n"].clean(),
-          f"{_f['n'].result()[:60]!r} {_f['n'].st(ATTEMPT)} {_f['a0']} {len(_f['told'])} {len(_f['lost'])} {_f['tonight'][:2]} {clean_detail(_f['n'])}")
+          _f["flag"] == "on" and _f["res"] == _f["r0"] and _f["att"] == _f["a0"] and _f["told"] == [] and _f["lost"] == [] and _f["presses"] == [] and _f["tonight"][0] == "NOT_READY" and _f["clean"],
+          f"{_f['res'][:60]!r} {_f['att']} {_f['a0']} {len(_f['told'])} {len(_f['lost'])} {_f['tonight'][:2]} {_f['clean_txt']}")
     _g = fp_cross(_w_, nightly_text=PRE_L2_NIGHTLY)
     print(f"  NOTE     8.14 the same day with the nightly package from before the fix: result {_g['n'].result()[:50]!r}, tonight {_g['tonight'][0]}, told {len(_g['told'])}, readiness-lost {len(_g['lost'])}")
     check(f"8.14 negative control: with the nightly package from before the silent stop the same {_kw_} day writes a result or tells the owner or turns tonight to ASKED (the case can tell the fix from the old file)",
