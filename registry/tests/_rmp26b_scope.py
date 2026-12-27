@@ -11,7 +11,7 @@ FROZEN (pub0 target) edits, one pair each, wording only:
   - home-assistant/packages/ecco_fallback_status.yaml: the text of the drift_export status says that the export mode named there is ECCO's own export setting in Manual Controls and not a box on the inverter screen;
   - registry/health_reason_codes.yaml: the safe diagnostic step of the matching reason code says the same. Neither sentence changes the status code, a reason code, a count or any logic; their first words and their meaning are as before.
 ADDED: this module only (listed in ADDED_FILES).
-ZERO firmware, registry data, ecco_core or Modbus operation; no write of any kind; nothing installed. Not edited here: the Real House card and artwork, any alert level (the 11 kW import alert stays a WARNING), every safety gate
+ZERO firmware, ecco_core or Modbus operation (the only registry data touched is the one reason-code sentence above); no write of any kind; nothing installed. Not edited here: the Real House card and artwork, any alert level (the 11 kW import alert stays a WARNING), every safety gate
 only stays the same or gets stricter.
 
 Same technique as the earlier post-export scope modules: every verbatim edit is held HERE as an exact (before, after) pair, generated from the real files by a script that printed every digest; the reverter raises unless each of its edits is present exactly once.

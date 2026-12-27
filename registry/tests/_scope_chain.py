@@ -2353,7 +2353,7 @@ RMP26A = Entry(
 # rmp26b (pull request 95, honest core re-seal of 26 Dec 2026: the text round that came after the rmp26a seal; _rmp26b_scope.py): appended at the end of the chain, so its parent is rmp26a.
 # CHAIN-PINNED edit: deployment/ha-manifest.yaml only, six pairs that each replace ONE comment line with another comment line (the final inverter wording of the alarms and the dongle-lost notice, the quiet rule of the readiness-lost warning described
 # as it now is, the word recovery mode); no key, value or stanza changes. TWO FROZEN edits (PEX, wording only): the fallback status package (the drift_export text says ECCO's own export setting in Manual Controls, not a box on the inverter screen) and the matching
-# safe diagnostic step of registry/health_reason_codes.yaml. ADDED: the scope module. ZERO firmware, registry data, ecco_core, Modbus operation or write of any kind; nothing is installed.
+# safe diagnostic step of registry/health_reason_codes.yaml. ADDED: the scope module. ZERO firmware, ecco_core or Modbus operation (the only registry data touched is that one reason-code sentence) or write of any kind; nothing is installed.
 RMP26B = Entry(
     id="rmp26b", pr="RMP26B", commit="unmerged",
     reverts=dict(_rmp26b.PINNED_REVERTERS),
