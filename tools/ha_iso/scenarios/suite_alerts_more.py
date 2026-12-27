@@ -1355,7 +1355,11 @@ def _rl_day(c, tag: str, kind: str, watts: int, rule: str, e2e_quiet: bool, e2e_
     m = c.mark()
     ok, status = _lease_start(lab, kind, watts)
     rec.check(f"{tag}.start", f"{kind} lease at {watts} W started on the simulated dongle (flag on)", ok, status[:120], "ACTIVE")
-    time.sleep(25.0)
+    for _i in range(5):         # diagnostics of a lease that may end by itself (27 Dec: the simulated Dump was RESTORED within 25 s): the simulator's own state and the end reason, every 5 s
+        st_ = lab.sim("state")
+        rec.note(f"{tag} +{_i * 5} s: simulator soc {st_.get('soc')}, free_power {st_.get('free_power')}, dump {st_.get('dump')}, house_w {st_.get('house_w')}, end reason {lab.state(dz('sensor', 'dump_to_grid_last_end_reason'))!r}, "
+                 f"dump status {str(lab.state(dz('sensor', 'dump_to_grid_status')))[:60]!r}, stop SOC {lab.state(dz('number', 'dump_to_grid_stop_soc'))}")
+        time.sleep(5.0)
     p = _rl_probe(lab, rule)
     flag_now = dz("binary_sensor", "free_power_active" if kind == "free_power" else "dump_to_grid_active")
     rec.note(f"{tag} the lease after the settle time: flag {lab.state(flag_now)}, status {str(lab.state(dz('sensor', 'free_power_status' if kind == 'free_power' else 'dump_to_grid_status')))[:90]!r}")
