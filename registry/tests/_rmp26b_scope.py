@@ -88,7 +88,7 @@ MANIFEST_EDITS = (
   # run is the only blocker, and its message names the real tonight blockers. The 11 kW import alert stays a WARNING. Calls no dongle service.
 """),
      _blk(r"""
-  # run is on (exactly one lease flag on, the four Gentle flags off) and the tonight record lists only blockers the lease itself causes while the plan inputs (registers 230 and 210, the import ceiling, the staged limits and the aim buffer) read as numbers inside their ranges (an unreadable or impossible input still warns), and its message names the real tonight blockers. The 11 kW import alert stays a WARNING. Calls no dongle service.
+  # run is on (exactly one lease flag on, the four Gentle flags off) and the tonight record lists only blockers the lease itself causes while the plan inputs (registers 230 and 210, the import ceiling, the staged limits and the aim buffer) read as numbers inside their ranges (an unreadable or impossible input still warns); with no lease flag on it is also quiet for a busy house (NO_HEADROOM is the only blocker and the start headroom and the floor read as numbers; any other word or an unreadable input still warns), and its message names the real tonight blockers. The 11 kW import alert stays a WARNING. Calls no dongle service.
 """)),
     (_blk(r"""
   # Ramp25 round 3 (26 Dec 2026): a new blocker, RESTORE_MODE_NOT_FULL, on the UNATTENDED list only (listed last): an unattended night is not ready unless the dongle's restore mode reads FULL (stop-only, unreadable and anything else fail).

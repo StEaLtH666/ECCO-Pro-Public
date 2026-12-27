@@ -2357,7 +2357,7 @@ RMP26A = Entry(
 RMP26B = Entry(
     id="rmp26b", pr="RMP26B", commit="unmerged",
     reverts=dict(_rmp26b.PINNED_REVERTERS),
-    checkpoints={HA_MANIFEST: "95cc8521d6956a02ebe3738eee877b19745e2301a3e833005ab838004b8bcfe3"},   # sha256 (LF) of the manifest after rmp26b
+    checkpoints={HA_MANIFEST: "10380509dd4f92cdcb2da6a03ffa8227d6ecb5c00e4c6559c6f52adfa6695e91"},   # sha256 (LF) of the manifest after rmp26b
     deltas={},
     added_files=_rmp26b.ADDED_FILES,
     frozen_reverts=dict(_rmp26b.FROZEN_REVERTERS),
@@ -2367,7 +2367,7 @@ RMP26B = Entry(
         _rmp26b.SHTEST_REL: "0f8b4f1dae805b0713512746dc723cdb75b16710a44c3c65461b81fb58fe3036",
     },
     # _pex.fingerprint(RMP26B): hashes its parent rmp26a's fingerprint and every declaration above
-    fingerprint="7d7370175939e8bc67202eef22f04719474a8b42afb9b5aca8a3d31d17954014",
+    fingerprint="af3136a5c543abb76c56d7f1831377266da95dde58d15d86ed196172b230c3a1",
     note="the pull request 95 core re-seal for the text round: comment lines of the manifest (final inverter wording of the alarms and the dongle-lost notice, the readiness-lost quiet rule as it now is, the word recovery mode) and two sentences "
          "(the drift_export status text and its reason-code step say that the export mode is ECCO's own setting, not a box on the inverter screen); wording only, no frozen logic changed; ZERO firmware, Modbus operation or write; nothing installed",
 )
