@@ -116,9 +116,10 @@ def off(ha, w):
     return w.state(PERM_RESULT)
 
 
-def owner_start(w, d, at, bound=6, user=None, ctx=None):
+def owner_start(w, d, at, bound=6, user=None, ctx=None, unseen=False):
     """The owner's own Free Power start (stage, arm, press the dongle's own start button) at `at`; retried a bounded number of times if the dongle's gate refuses it. `user`: the press is a call of that
-    Home Assistant user (the dashboard, the phone: its state change carries his user id, lab fact UID_HUMAN_WS); `ctx`: the whole context of the press (a test of a context that cannot be read)."""
+    Home Assistant user (the dashboard, the phone: its state change carries his user id, lab fact UID_HUMAN_WS); `ctx`: the whole context of the press (a test of a context that cannot be read); `unseen` (round 11):
+    the press reaches the dongle by a route other than Home Assistant's button (no state change of the start button in Home Assistant: the guard never compares it)."""
     state = {"n": 0}
 
     def press():
@@ -128,7 +129,10 @@ def owner_start(w, d, at, bound=6, user=None, ctx=None):
         elif user is not None:
             w.state_ctx = {"user_id": user}
         try:
-            w.service_handlers["button.press"](S.E_PRESS, {})
+            if unseen:
+                d._press(S.E_PRESS, {})
+            else:
+                w.service_handlers["button.press"](S.E_PRESS, {})
         finally:
             w.state_ctx = saved
 
@@ -378,6 +382,12 @@ def press_with(w, ctx, value=None):
 def pressed(w):
     """The start script's own press (matched context id), then one second."""
     press_with(w, own_ctx(w))
+    run(w, 1)
+
+
+def owner_pressed(w):
+    """A press of the dongle's start button that is NOT the start script's (the owner's own press, or another automation's): a fresh context id, the helper is not touched; then one second."""
+    press_with(w, {"user_id": None, "id": T.new_ctx_id("owner")})
     run(w, 1)
 
 
@@ -857,7 +867,7 @@ def note_across_lease_end(pk=None):
     be read, comes on: it is still not ECCO's (the note was not wiped at the end of the lease)."""
     pks = [(pk[2] if pk else PERM), EVID, SESS_QUIET, (pk[5] if pk else GUARD)]
     w, ha, d = owner_press_world(pk=pk)
-    pressed(w)
+    owner_pressed(w)
     lease_on(w)
     w.set(ACTIVE, "off")
     run(w, 10)
@@ -912,21 +922,21 @@ def press_note(kind, pk=None):
     window (the press comes after the booking's window), ok (control: after the script finished)."""
     if kind in ("status", "status_booked"):
         w, ha, d = owner_press_world(status=("STARTED" if kind == "status" else "BOOKED"), pk=pk)
-        pressed(w)
+        owner_pressed(w)
         return w, d
     w, ha, d = (uworld(guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None)) if kind == "late" else owner_press_world(pk=pk))
     if kind == "late":
         w.run_until(B + 1100.0)
-        pressed(w)
+        owner_pressed(w)
     elif kind == "stale":
         run(w, 100)
         w.set(STARTBTN, S.local_str(w.t - 60.0))          # a press made after the script finished, but a minute old when it is first seen
         run(w, 5)
     elif kind == "window":
         w.run_until(B + 3930.0)
-        pressed(w)
+        owner_pressed(w)
     else:
-        pressed(w)
+        owner_pressed(w)
     return w, d
 
 
@@ -998,9 +1008,11 @@ check("[the press] a press made after the script finished is written down at onc
 for kind, why in (("late", "the press is later than the script presses (the script is still marked running)"), ):
     w, d = press_note(kind)
     check(f"[the press] a note when {why}", w.state(REASON) == f"FOREIGN;{int(B)}", f"{w.state(REASON)}")
-for kind, why in (("stale", "the press time is 2 minutes old"), ("status", "the booking says STARTED"), ("status_booked", "the booking says BOOKED"), ("window", "the press comes after the booking's window")):
+for kind, why in (("stale", "the press time is 2 minutes old"), ("status", "the booking says STARTED"), ("window", "the press comes after the booking's window")):
     w, d = press_note(kind)
     check(f"[the press] no note when {why}", not foreign_times(w), f"{foreign_times(w)} {w.state(BOOKING)}")
+w, d = press_note("status_booked")
+check("[the press, E-2] a note when the booking says BOOKED: any press that is not positively ECCO's is written down while the booking says BOOKED or STARTING (the old rule wrote it only for a person)", w.state(REASON) == f"FOREIGN;{int(B)}", f"{w.state(REASON)} {w.state(BOOKING)}")
 
 # --- SF2-R4: the words follow the case ---
 r = late_buttons_notice()
@@ -1127,7 +1139,8 @@ for button, at in (("readable", -100.0), ("unknown", -100.0), ("unavailable", -1
     w, d = booked_world(button, at)
     tag = f"[an owner's own start {-at:g} s {'before' if at < 0 else 'after'} the booked start, the start script never ran, the booking says BOOKED, his start button reads {button}, a hold is set]"
     check(f"{tag} the run is NOT marked STARTED and no End is pressed", w.state(BOOKING).startswith("BOOKED;") and d.presses == 0 and w.state(ACTIVE) == "on", f"{w.state(BOOKING)} {d.presses} {w.state(ACTIVE)}")
-    check(f"{tag} the owner is told that ECCO cannot prove yet that it started the run", UNPROVEN in w.notifications and "cannot prove yet" in notice_text(w) and "END FREE POWER - RESTORE NOW" in notice_text(w), notice_text(w)[:90])
+    want_words = "leaves this run alone" if (button == "readable" and at >= -60.0) else "cannot prove yet"          # E-2: a press inside the booking's window (from a minute before the start) is written down as foreign at once
+    check(f"{tag} the owner is told that ECCO {'leaves the run alone (the press is written down at the press, E-2)' if want_words == 'leaves this run alone' else 'cannot prove yet that it started the run'}", UNPROVEN in w.notifications and want_words in notice_text(w) and "END FREE POWER - RESTORE NOW" in notice_text(w), notice_text(w)[:90])
 w, d, mid = booked_proof()
 check("[CONTROL: the script's own press that the press mark never saw, readable and made while the start script runs] the BOOKED booking is marked STARTED at the lease edge, and a hold set afterwards ends it once", mid == "STARTED" and d.presses == 1, f"{mid} {d.presses}")
 w, d, mid = booked_proof(late=True)
@@ -1178,7 +1191,7 @@ def booked_rec_world(rec, press_at=1.0, lease_after=0.5, rec_changed=None, pk=No
     w.set(FP_LAST, rec)
     if rec_changed is not None:
         w.changed_at[FP_LAST] = rec_changed
-    silent_button(w, ha, B + press_at)
+    silent_button(w, ha, B + press_at, own=True)
     w.run_until(B + max(press_at, 0.0) + lease_after)
     lease_on(w)
     if hold:
@@ -1212,7 +1225,7 @@ for press_at, want in ((-0.5, True), (0.0, True), (-2.0, False), (-30.0, False),
 # the retry of a refused first attempt: marked later, never lost
 w, ha, d = uworld(status="BOOKED", origin="auto", t_after=0.0)
 w.set(FP_LAST, REC_NO[4])
-silent_button(w, ha, B + 1.0)
+silent_button(w, ha, B + 1.0, own=True)
 w.run_until(B + 1.5)
 lease_on(w)
 w.set(HOLD, "held")
@@ -1312,11 +1325,11 @@ for mode, restarted in (("person", False), ("person", True), ("script_by_person"
           r["reason"] == f"FOREIGN;{int(D0)}" and bool(r["notes"]) and (mode != "person" or r["notes"][0] <= r["P0"] + 8.0), f"{r['reason']} {r['notes']} {r['P0']}")
     check(f"{tag} the owner is told that ECCO leaves this run alone, and that the dongle's own protections still hold", UNPROVEN in r["w"].notifications and "leaves this run alone" in notice_text(r["w"]) and "import ceiling guard still protect this run" in notice_text(r["w"]), notice_text(r["w"])[:90])
 r = person_during_retry("unreadable")
-check("[the press's context cannot be read while the start script retries] unproven, not a person: no note is written, the run is not marked, no End is pressed, and the owner is told that ECCO cannot prove yet that it started the run",
-      r["starts"] == 1 and not r["notes"] and "STARTED" not in r["hist"] and r["ends"] == 0 and "cannot prove yet" in notice_text(r["w"]), f"{r['starts']} {r['notes']} {r['hist']} {r['ends']} {notice_text(r['w'])[:60]}")
+check("[the press's context cannot be read while the start script retries] not positively ECCO's (E-2: only a matching context id is): the note is written, the run is not marked, no End is pressed, and the owner is told that ECCO leaves the run alone",
+      r["starts"] == 1 and bool(r["notes"]) and "STARTED" not in r["hist"] and r["ends"] == 0 and "leaves this run alone" in notice_text(r["w"]), f"{r['starts']} {r['notes']} {r['hist']} {r['ends']} {notice_text(r['w'])[:60]}")
 r = person_during_retry("other_automation")
-check("[RSF5-1, round 10: a press by ANOTHER automation of the house (no user id) while the start script retries a refused start and the schedule is still armed] it still cannot be told from the script's own press by its time, but the script's own result (it was waiting, it did not confirm that it started the run) can: the run is NOT marked, no End is pressed although a hold is set, and the owner is told that ECCO cannot prove yet that it started the run",
-      r["starts"] == 1 and "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and not r["notes"] and "cannot prove yet" in notice_text(r["w"]), f"{r['starts']} {r['hist']} {r['ends']} {r['active']} {r['notes']} {notice_text(r['w'])[:50]}")
+check("[RSF5-1, round 10: a press by ANOTHER automation of the house (no user id) while the start script retries a refused start and the schedule is still armed] it is not positively ECCO's (E-2: its context id is not the one the script wrote) and the script's own result (it was waiting, it did not confirm that it started the run) can: the run is NOT marked, no End is pressed although a hold is set, and the owner is told that ECCO cannot prove yet that it started the run",
+      r["starts"] == 1 and "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and bool(r["notes"]) and "leaves this run alone" in notice_text(r["w"]), f"{r['starts']} {r['hist']} {r['ends']} {r['active']} {r['notes']} {notice_text(r['w'])[:50]}")
 # the automation press itself (the start script started by the schedule gate: no user id) stays proven
 for tx in (6.0, 40.0):
     w, ha, d = eworld(tx)
@@ -1394,7 +1407,7 @@ print("[7f] round 9 (RSF3-7): the guard of the owner's press at the press itself
 def stale_note_replaced(pk=None):
     w, ha, d = owner_press_world(pk=pk)
     w.set(REASON, f"FOREIGN;{int(B) + 7200}")
-    pressed(w)
+    owner_pressed(w)
     return w
 
 
@@ -1403,7 +1416,7 @@ def press_before_window(kind, pk=None):
     w, ha, d = uworld(status="STARTING", origin="auto", t_after=-100.0 if kind == "early" else -70.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
     w.set(SCRIPT, "off")
     run(w, 20)
-    pressed(w)
+    owner_pressed(w)
     return w
 
 
@@ -1559,14 +1572,14 @@ for at, tx in ((4.0, 6.0), (6.0, 6.0), (4.0, 40.0)):
     r = other_automation_run("retry", at=at, tx=tx)
     tag = f"[RSF5-1, the start script's first attempt is refused, a press by another automation (no user id) {at + 1:g} s later, start transaction {tx:g} s, then a hold at +150 s]"
     check(f"{tag} (setup) one run was started (by the other press) and the script's own result ends with the words that it did not confirm that it started it", r["starts"] == 1 and "did not confirm that it started it" in r["rec"], f"{r['starts']} {r['presses']} {r['rec'][:60]}")
-    check(f"{tag} the run is NOT marked STARTED and no End is pressed, the run is still going on; the owner is told that ECCO cannot prove yet that it started it",
-          "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and "cannot prove yet" in notice_text(r["w"]), f"{r['hist']} {r['ends']} {r['active']} {notice_text(r['w'])[:50]}")
+    check(f"{tag} the run is NOT marked STARTED and no End is pressed, the run is still going on; the owner is told that ECCO leaves this run alone (E-2: the press is written down as not ECCO's at the press)",
+          "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and "leaves this run alone" in notice_text(r["w"]), f"{r['hist']} {r['ends']} {r['active']} {notice_text(r['w'])[:50]}")
 for tx in (6.0, 40.0):
     r = other_automation_run("first", at=-0.6, tx=tx)
     tag = f"[RSF5-2, the first attempt of the start script, a press by another automation (no user id) at +0.4 s while the script is still staging, start transaction {tx:g} s, then a hold at +150 s]"
     check(f"{tag} (setup) the other press started the run, the script pressed nothing itself, and its own result ends with the words that it did not confirm that it started it", r["starts"] == 1 and r["presses"] == 1 and "did not confirm that it started it" in r["rec"], f"{r['starts']} {r['presses']} {r['rec'][:60]}")
-    check(f"{tag} the run is NOT marked STARTED and no End is pressed, the run is still going on; the owner is told that ECCO cannot prove yet that it started it",
-          "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and "cannot prove yet" in notice_text(r["w"]), f"{r['hist']} {r['ends']} {r['active']} {notice_text(r['w'])[:50]}")
+    check(f"{tag} the run is NOT marked STARTED and no End is pressed, the run is still going on; the owner is told that ECCO leaves this run alone (E-2: the press is written down as not ECCO's at the press)",
+          "STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and "leaves this run alone" in notice_text(r["w"]), f"{r['hist']} {r['ends']} {r['active']} {notice_text(r['w'])[:50]}")
 
 
 
@@ -1640,8 +1653,39 @@ for tx in (1.0, 3.0):
     check(f"[RSF5-2, first attempt, a press by another automation at +0.4 s, start transaction {tx:g} s, a hold at +0.5 s] the dongle reports the run after the script has written that it pressed nothing (+1.1 s): the run is left alone, no End is pressed",
           r["starts"] == 1 and r["written"] is not None and r["lease"] is not None and r["lease"] > r["written"] and "STARTED" not in r["hist"] and r["ends"] == [], f"{r['starts']} {r['written']} {r['lease']} {r['hist']} {r['ends']}")
 r = fast_first_attempt(0.3)
-check("[STATED RESIDUAL, RSF5-2: first attempt, a press by another automation at +0.4 s, start transaction 0.3 s, a hold at +0.5 s] the dongle reports the run (+1.0 s) BEFORE the script has written what it found (+1.1 s) and a reason stands: the guard cannot tell the press from the script's own, marks the run and presses End once, before that result is written (the one case that stays open; a real dongle's start takes longer, not measured)",
-      r["starts"] == 1 and r["written"] is not None and r["lease"] is not None and r["lease"] < r["written"] and "STARTED" in r["hist"] and len(r["ends"]) == 1 and r["ends"][0] < r["written"], f"{r['starts']} {r['written']} {r['lease']} {r['hist']} {r['ends']}")
+check("[RSF5-2 with the positive identification, first attempt, a press by another automation at +0.4 s, start transaction 0.3 s, a hold at +0.5 s] the press is seen by the guard and is not ECCO's: the run is left alone and no End is pressed (the old sub-second window of round 10 is closed)",
+      r["starts"] == 1 and "STARTED" not in r["hist"] and r["ends"] == [], f"{r['starts']} {r['hist']} {r['ends']}")
+
+
+def unseen_press_run(tx=6.0, gap=2.0):
+    """STATED RESIDUAL (E-4, RSF6-3): the start script's own first press (+1.15 s) is refused (the dongle's clock is not valid) and the press of somebody else reaches the dongle by a route that Home Assistant's start button
+    does not see (no state change of the button: the guard never compares it) `gap` s after it. The script's own wait then takes the run for its own and writes STARTED OK for it (its test accepts any rise of the operation flag),
+    the guard has a matching press (the script's own, so the booking says STARTING) and marks the run at the lease edge, and a hold set right after the lease flag turned on ends it. Two runs of the same deterministic world:
+    the first finds the moment the lease flag turns on, the second sets the hold 0.05 s after it."""
+    def build():
+        w, ha, d = eworld(tx)
+        w.run_until(D0 - 5.0)
+        d.flags["ntp_bad"] = True
+        P0 = to_press(w, d)
+        w.run_until(P0 + 0.3)
+        d.flags["ntp_bad"] = False
+        owner_start(w, d, P0 + gap - 1.0, bound=1, unseen=True)
+        return w, ha, d
+    w, ha, d = build()
+    w.run_until(D0 + 200.0)
+    lease = lease_on_t(w)
+    w, ha, d = build()
+    w.run_until(lease + 0.05)
+    w.set(HOLD, "held")
+    w.run_until(D0 + 300.0)
+    return dict(w=w, d=d, lease=lease - D0, ends=[e - D0 for e in d.end_presses], hist=status_path(w), rec=w.state(FP_LAST), notes=foreign_times(w), starts=d.successes)
+
+
+r = unseen_press_run()
+check("[STATED RESIDUAL, E-4: the script's own press is refused, a press that Home Assistant did not see reaches the dongle 2 s later, a hold right after the lease flag turns on] (setup) one run was started, by the unseen press, and the start script's own result says STARTED OK for it (its result can itself be wrong)",
+      r["starts"] == 1 and r["rec"].startswith("STARTED OK") and not r["notes"], f"{r['starts']} {r['rec'][:40]} {r['notes']}")
+check("[STATED RESIDUAL, E-4, same case] the guard has no way to tell: the booking says STARTING from the script's own press, the run is marked STARTED at the lease edge and ended once (the End press asks for a restore; the dongle's own protections are not affected). Pinned as open, named in SAFETY.md, the header and the contract",
+      "STARTED" in r["hist"] and len(r["ends"]) == 1 and abs(r["ends"][0] - (r["lease"] + 0.05)) < 1.0, f"{r['hist']} {r['ends']} {r['lease']}")
 
 check("[RSF6-3, E-4] SAFETY.md says what stays open as built: any other press is recognised by its context id; what stays open is a press Home Assistant did not see, for the WHOLE time from the start of the start script until it ends (its wait for the answer included), and the script's own result can itself be wrong; the untrue words are gone",
       "any other press of the dongle's raw start button, whether it comes before, during or after ECCO's own press, is recognised because it does not carry the context id of ECCO's own start script run" in SAFETY
@@ -1663,6 +1707,9 @@ check("[RSF6-3, E-4] the contract (7.1) has a round 11 paragraph that says the s
       and "during the WHOLE time from the start of the start script until it ends, including its wait for the dongle's answer" in CONTRACT and "it can itself be wrong" in CONTRACT and "What stays open is stated in round 11 below" in CONTRACT
       and "were not true as built and are withdrawn (RSF6-3)" in CONTRACT and "The simulator showed it only with a start transaction of 0.3 second" not in CONTRACT
       and "The simulator shows this only in the first second of the first attempt" not in CONTRACT and "replaced by the positive identification of the press in round 11 below" in CONTRACT and "replaced in round 11" in CONTRACT, "")
+check("[RSF6-4, RSF6-5] SAFETY.md and the contract say that the Off answer reads the script's own result (CHECKING for a run that was taken for ECCO's and is then disproved) and that the LEFT ALONE text is cleared at a Home Assistant start",
+      "also when ECCO had taken the run for its own and the start script's own result then says that its press did not start it" in SAFETY and "the answer to Off reads the script's own result too" in CONTRACT
+      and "the guard's LEFT ALONE text is cleared at a Home Assistant start" in CONTRACT and "E-5 (RSF6-5, round 11)" in GUARD_TEXT, "")
 check("[E-6] SAFETY.md, the guard header and the contract state the firmware facts: the dead-man switch and the import ceiling stop do NOT put the slot settings back (the Grid ticks stay off until the owner acts), End and STOP GRID CHARGING only through Home Assistant (the inverter's own screen when it is down), a refused second press overwrites the status, the dongle's own 11 kW ceiling, and the C3-GAP preflight sentence",
       "those boxes stay unticked until you act" in SAFETY and "reaches the dongle only through Home Assistant" in SAFETY and "the inverter's own screen" in SAFETY and "REJECTED for the rest of the run" in SAFETY and "11,000 W" in SAFETY
       and "Before you start a Free Power run, check that no import breach has stopped charging in the last 10 minutes" in SAFETY
@@ -1671,6 +1718,238 @@ check("[E-6] SAFETY.md, the guard header and the contract state the firmware fac
       and "they do not put the settings back, and the owner's Grid ticks stay off until he acts" in CONTRACT and "only through Home Assistant: while it is down, only the inverter's own screen helps" in CONTRACT and "overwrites the dongle's status for the rest of the run" in CONTRACT
       and "preflight: check that no import breach has stopped charging in the last 10 minutes" in CONTRACT
       and "its timer and its restore still end it by themselves" not in GUARD_TEXT and "unchanged and will end the run by themselves" not in GUARD_TEXT, "")
+
+
+# ===========================================================================================================================
+print("[7h] round 11 (E-1 to E-3, RSF6-1, RSF6-2): the guard marks a run as ECCO's only on POSITIVE identification of the press (its context id is the one the start script wrote into its helper); every other press writes the FOREIGN note")
+
+
+def foreign_chain(kind, at, tx=6.0, user=None, hold_at=150.0, pkgs=None, cause="hold"):
+    """RSF6-1 and RSF6-2 with the real packages (reproduced by the independent re-check of 0babacc5): a press by ANOTHER automation of the house (no user id; with `user`, a person) while the start script is
+    running, then a hold (or the owner's Off) at +`hold_at` s. kind 'A' (RSF6-1 case A): the script's own first press (+1.15 s) is refused (the dongle's clock is not valid) and the other press follows at P0 + `at` - 1 s and
+    passes: the script then writes STARTED OK for somebody else's run. kind 'B' (RSF6-1 case B): the other press is made `at` s from the booked start, before or just after the script's own press, which the busy dongle then
+    drops. kind 'C' (RSF6-2): the script's own press is made but lost (no answer from the dongle) and the other press follows `at` s after it: the script then writes STARTED OK (`at` 10 s) or FAILED TO START - no answer,
+    outcome unconfirmed (25 s, 40 s). (The model writes the button's time in whole seconds, so a press in the same second as the one before it changes nothing.)"""
+    w, ha, d = eworld(tx, pkgs=pkgs)
+    if kind == "A":
+        w.run_until(D0 - 5.0)
+        d.flags["ntp_bad"] = True
+        P0 = to_press(w, d)
+        w.run_until(P0 + 0.3)
+        d.flags["ntp_bad"] = False
+        owner_start(w, d, P0 + at - 1.0, bound=1, user=user)
+    elif kind == "B":
+        w.run_until(D0 - 30.0)
+        owner_start(w, d, D0 + at - 1.0, bound=1, user=user)
+    else:
+        d.handle_delays = [1e6, 0.15]
+        P0 = to_press(w, d)
+        owner_start(w, d, P0 + at - 1.0, bound=1, user=user)
+    w.run_until(D0 + hold_at)
+    ans = ""
+    if cause == "hold":
+        w.set(HOLD, "held")
+    else:
+        ans = off(ha, w)
+    w.run_until(T.local("13:30"))
+    return dict(w=w, d=d, ends=len(d.end_presses), hist=status_path(w), active=w.state(ACTIVE), rec=w.state(FP_LAST), reason=w.state(REASON), ans=ans, starts=d.successes, booking=w.state(BOOKING))
+
+
+def left_alone(r):
+    """The run is left alone: never marked STARTED, no End pressed, still going on, the note FOREIGN stands and the owner is told that ECCO leaves the run alone."""
+    w = r["w"]
+    return ("STARTED" not in r["hist"] and r["ends"] == 0 and r["active"] == "on" and r["reason"] == f"FOREIGN;{int(D0)}" and UNPROVEN in w.notifications and "leaves this run alone" in notice_text(w))
+
+
+H_CASES = [("A", 1.7, 6.0, "STARTED OK"), ("A", 1.9, 6.0, "STARTED OK"), ("A", 2.2, 6.0, "STARTED OK"), ("A", 1.9, 20.0, "STARTED OK"),
+           ("B", -0.2, 6.0, "STARTED OK"), ("B", 0.9, 6.0, "STARTED OK"), ("B", 1.05, 6.0, "STARTED OK"), ("B", 0.9, 20.0, "STARTED OK"),
+           ("C", 10.0, 6.0, "STARTED OK"), ("C", 25.0, 6.0, "FAILED TO START - no answer from the dongle"), ("C", 40.0, 6.0, "FAILED TO START - no answer from the dongle")]
+for kind, at, tx, rec_start in H_CASES:
+    r = foreign_chain(kind, at, tx)
+    what = {"A": f"the script's own first press is refused, a press by another automation (no user id) at +{at + 1.15 - 0.25:.2f} s passes",
+            "B": f"a press by another automation (no user id) at {at:+g} s from the booked start, the script's own press follows and is dropped by the busy dongle",
+            "C": f"the script's own press is lost (no answer from the dongle), a press by another automation (no user id) {at:g} s after it passes"}[kind]
+    tag = f"[RSF6-{'2' if kind == 'C' else '1'}, {what}, start transaction {tx:g} s, then a hold at +150 s]"
+    check(f"{tag} (setup) the other press started the one run, and the start script's own result reads {rec_start!r}", r["starts"] == 1 and r["rec"].startswith(rec_start), f"{r['starts']} {r['rec'][:60]}")
+    check(f"{tag} the run is NOT marked STARTED and no End is pressed, the run is still going on, the note FOREIGN stands and the owner is told that ECCO leaves this run alone", left_alone(r), f"{r['hist']} {r['ends']} {r['active']} {r['reason']} {notice_text(r['w'])[:50]}")
+for kind, at, tx in (("A", 1.9, 20.0), ("B", 0.9, 20.0)):
+    r = foreign_chain(kind, at, tx, cause="off")
+    check(f"[RSF6-1, case {kind}, start transaction {tx:g} s, the owner taps Off at +150 s] no End is pressed and the answer says CHECKING, never ENDING", r["ends"] == 0 and r["ans"].startswith("CHECKING") and "STARTED" not in r["hist"], f"{r['ends']} {r['ans'][:50]} {r['hist']}")
+for kind, at in (("A", 1.9), ("B", 0.9)):
+    r = foreign_chain(kind, at, 6.0, user=OWNER)
+    check(f"[CONTROL, case {kind}, the same press made by a PERSON (user id)] left alone as before: the note FOREIGN, no End", left_alone(r), f"{r['hist']} {r['ends']} {r['active']} {r['reason']}")
+
+
+def own_run_control(pkgs=None, tx=6.0):
+    """CONTROL (E-2): the start script's own run. Its press carries the context id the script wrote into its helper; the helper is cleared when the script ends; the run is marked STARTING at the press and STARTED at the lease edge
+    and a hold ends it once."""
+    w, ha, d = eworld(tx, pkgs=pkgs)
+    P0 = to_press(w, d)
+    w.run_until(P0 + 0.5)
+    during = (w.state(HELPER), w.ctx_of[STARTBTN]["id"], w.state(BOOKING).split(";")[0], w.state(REASON))
+    w.run_until(D0 + 150.0)
+    mid = w.state(BOOKING).split(";")[0]
+    w.set(HOLD, "held")
+    w.run_until(T.local("13:30"))
+    return dict(w=w, d=d, during=during, mid=mid, ends=len(d.end_presses), helper_end=w.state(HELPER), hist=status_path(w))
+
+
+r = own_run_control()
+check("[CONTROL, the start script's own run] the helper holds the context id of the press while the script runs, the booking says STARTING at the press and no note is written", r["during"][0] != "" and r["during"][0] == r["during"][1] and r["during"][2] == "STARTING" and r["during"][3] == "", str(r["during"]))
+check("[CONTROL, the start script's own run] marked STARTED at the lease edge, a hold at +150 s ends it once, and the helper is empty again once the script has ended", r["mid"] == "STARTED" and r["ends"] == 1 and r["helper_end"] == "", f"{r['mid']} {r['ends']} {r['helper_end']!r}")
+r = own_run_control(tx=40.0)
+check("[CONTROL, the start script's own run, start transaction 40 s] the same: STARTED, ended once by a hold", r["mid"] == "STARTED" and r["ends"] == 1 and r["helper_end"] == "", f"{r['mid']} {r['ends']} {r['helper_end']!r}")
+
+
+def press_mark_world(kind, pk=None):
+    """E-2, one unit world: the booking says BOOKED, the start script is running, the schedule is armed, one second after the booked start the start button is pressed with a context of the given kind. 'own': the context id
+    the script wrote into its helper. 'other': another automation's press (its own id, the helper holds the script's id). 'person_same_id': a person who started the start script himself (the same id and his user id).
+    'stale': the helper holds an older run's id. 'empty': the helper is empty."""
+    w, ha, d = uworld(status="BOOKED", origin="auto", t_after=1.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    ctx = own_ctx(w)
+    if kind == "other":
+        ctx = {"user_id": None, "id": T.new_ctx_id("other")}
+    elif kind == "person_same_id":
+        ctx = dict(ctx, user_id=OWNER)
+    elif kind == "stale":
+        w.set(HELPER, "01SIMRUNOLDSTALE0001")
+        ctx = {"user_id": None, "id": T.new_ctx_id("other")}
+    elif kind == "empty":
+        w.set(HELPER, "")
+        ctx = {"user_id": None, "id": T.new_ctx_id("other")}
+    press_with(w, ctx)
+    run(w, 5)
+    return w
+
+
+for kind, why in (("own", "the press carries the context id that the start script wrote into its helper"),):
+    w = press_mark_world(kind)
+    check(f"[E-2, BOOKED, the start script is running, {why}] the press mark moves BOOKED to STARTING and writes no note", w.state(BOOKING).startswith("STARTING;") and w.state(REASON) == "", f"{w.state(BOOKING)} {w.state(REASON)}")
+for kind, why in (("other", "another automation's press (no user id, its own context id)"), ("person_same_id", "a person who started the start script himself (the script's context id AND his user id)"),
+                  ("stale", "the helper holds the id of an older run and the press has another id"), ("empty", "the helper is empty")):
+    w = press_mark_world(kind)
+    check(f"[E-2, BOOKED, the start script is running, {why}] the press is not positively ECCO's: the booking stays BOOKED and the note FOREIGN is written at once", w.state(BOOKING).startswith("BOOKED;") and w.state(REASON) == f"FOREIGN;{int(B)}", f"{w.state(BOOKING)} {w.state(REASON)}")
+
+
+def not_a_press_world(pk=None):
+    """E-2: the start button goes unavailable and comes back with a press time that is only seconds old (a link drop, a restore): that is no press (lab fact PRESS_DEFINITION): no note, nothing marked."""
+    w, ha, d = uworld(status="BOOKED", origin="auto", t_after=1.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    own_ctx(w)
+    w.set(STARTBTN, "unavailable")
+    run(w, 2)
+    w.set(STARTBTN, S.local_str(w.t - 2.0))
+    run(w, 5)
+    return w
+
+
+w = not_a_press_world()
+check("[E-2, the start button goes unavailable and comes back with a press time of 2 s ago] that is no press: no note is written and nothing is marked (the booking stays BOOKED)", w.state(BOOKING).startswith("BOOKED;") and w.state(REASON) == "", f"{w.state(BOOKING)} {w.state(REASON)}")
+
+w, d, mid = booked_proof()
+check("[E-3 CONTROL: a BOOKED booking, the script's own press the press mark never saw, the stored context of the button still carries the context id the script wrote] marked STARTED at the lease edge, a hold ends it once", mid == "STARTED" and d.presses == 1, f"{mid} {d.presses}")
+w, d, mid = booked_proof(own=False)
+run(w, 120)
+check("[E-3: the same BOOKED booking, but the stored context of the button does NOT match the helper (a restart or a rewrite of the button lost it)] not marked, nothing pressed although a hold is set, and the owner is told that ECCO cannot prove yet that it started the run",
+      mid == "BOOKED" and d.presses == 0 and w.state(BOOKING).startswith("BOOKED;") and "cannot prove yet" in notice_text(w), f"{mid} {d.presses} {w.state(BOOKING)} {notice_text(w)[:50]}")
+w, d, mid = booked_proof(late=True, own=False)
+check("[E-3: the same, the start button unavailable at the lease edge and readable again at the next tick, with a context that does not match] not marked even then", mid == "BOOKED" and d.presses == 0, f"{mid} {d.presses}")
+
+# E-5 (RSF6-4): the Off answer reads the same words
+def off_after_disproof(rec, pk=None):
+    """The run was marked STARTED at the lease edge while the script's own result still held its first text; the result is then written (`rec`) and the owner taps Off at once, before the guard has read it."""
+    w, ha, d = uworld(status="STARTING", origin="auto", t_after=1.0, guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
+    w.set(FP_LAST, REC_YES[0])
+    pressed(w)
+    w.set(SCRIPT, "off")
+    lease_on(w)
+    mid = w.state(BOOKING).split(";")[0]
+    w.set(FP_LAST, rec)
+    ans = off(ha, w)
+    run(w, 130)
+    return dict(w=w, d=d, mid=mid, ans=ans)
+
+
+for rn, rec in NO_START_RECS:
+    r = off_after_disproof(rec)
+    check(f"[RSF6-4, marked STARTED at the lease edge, then the script's own result says {rn}, then the owner taps Off] the answer says CHECKING and that ECCO leaves the run alone, never ENDING; no End is pressed", r["mid"] == "STARTED" and r["ans"].startswith("CHECKING") and "leaves this run alone" in r["ans"] and r["d"].presses == 0 and len(r["ans"]) <= 255, f"{r['mid']} {r['ans'][:70]} {r['d'].presses}")
+r = off_after_disproof(REC_YES[1])
+check("[RSF6-4 CONTROL, marked STARTED, the script's own result is STARTED OK, then the owner taps Off] the answer says ENDING and the guard presses End once", r["mid"] == "STARTED" and r["ans"].startswith("ENDING") and r["d"].presses == 1, f"{r['mid']} {r['ans'][:40]} {r['d'].presses}")
+
+
+# E-5 (RSF6-5, RSF6-6): the told-once rule does not outlive the notice; a result that changes while the guard's run is under way is read NOW
+def left_alone_restart(pk=None, ticks=0):
+    """The run is marked STARTED and the script's result then says it did not start it: LEFT ALONE and one notice. Then Home Assistant restarts (the notice is dismissed; the text is restored) and a hold is set again."""
+    guard = pk[5] if pk else GUARD
+    perm = pk[2] if pk else PERM
+    w, ha, d = uworld(status="STARTING", origin="auto", t_after=1.0, guard=guard, perm_pkg=perm)
+    w.set(FP_LAST, REC_YES[0])
+    pressed(w)
+    w.set(SCRIPT, "off")
+    lease_on(w)
+    w.set(FP_LAST, NO_START_RECS[3][1])
+    w.set(HOLD, "held")
+    run(w, 30)
+    first = (w.state(SESSRES)[:10], UNPROVEN in w.notifications)
+    ha2 = restart(w, ha, [perm, EVID, SESS_QUIET, guard], down_for=10.0)
+    run(w, 20)
+    after_restart = (w.state(SESSRES)[:10], UNPROVEN in w.notifications)
+    helper_after_restart = w.state(HELPER)
+    w.set(HOLD, "clear")
+    run(w, 5)
+    n_before = len([x for x in w.notification_log if x[1] == "create" and x[2] == UNPROVEN])
+    w.set(HOLD, "held")
+    run(w, 30)
+    n_after = len([x for x in w.notification_log if x[1] == "create" and x[2] == UNPROVEN])
+    return dict(w=w, d=d, first=first, after_restart=after_restart, helper_after_restart=helper_after_restart, again=(w.state(SESSRES)[:10], UNPROVEN in w.notifications, n_after - n_before))
+
+
+r = left_alone_restart()
+check("[RSF6-5, a run left alone and its notice shown, then Home Assistant restarts] the notice is dismissed at the start and the LEFT ALONE text is cleared with it (the text must not outlive the notice)", r["first"] == ("LEFT ALONE", True) and r["after_restart"][0] != "LEFT ALONE" and r["after_restart"][1] is False, str(r))
+check("[E-2, the same restart] the start script's press identity helper is cleared at the Home Assistant start (an old id is never kept)", r["helper_after_restart"] == "", repr(r["helper_after_restart"]))
+check("[RSF6-5, ... then a hold is set again in the same booking] the guard presses nothing, writes LEFT ALONE again and tells the owner again (once)", r["d"].presses == 0 and r["again"] == ("LEFT ALONE", True, 1), str(r["again"]))
+
+
+def told_once_over_ticks(pk=None, minutes=6):
+    """The run is left alone after the script's result disproved it; a reason (the lease's end time does not match the booking) then stands at EVERY minute tick: the owner is told once, not at every tick."""
+    guard = pk[5] if pk else GUARD
+    perm = pk[2] if pk else PERM
+    w, ha, d = uworld(status="STARTING", origin="auto", t_after=1.0, guard=guard, perm_pkg=perm)
+    w.set(FP_LAST, REC_YES[0])
+    pressed(w)
+    w.set(SCRIPT, "off")
+    lease_on(w)
+    w.set(FP_LAST, NO_START_RECS[3][1])
+    w.set(ENDS_AT, S.local_str(B + 3600 + 900))
+    run(w, minutes * 60)
+    return dict(w=w, d=d, n=len([x for x in w.notification_log if x[1] == "create" and x[2] == UNPROVEN]))
+
+
+r = told_once_over_ticks()
+check("[RSF6-6, a run left alone, a reason stands at every minute tick for 6 minutes] no End is pressed, the guard's text stays LEFT ALONE and the owner is told ONCE (not at every tick)", r["d"].presses == 0 and r["w"].state(SESSRES).startswith("LEFT ALONE") and r["n"] == 1, f"{r['d'].presses} {r['w'].state(SESSRES)[:20]} {r['n']}")
+
+def result_changes_during_run(pk=None):
+    """RSF6-6: the script's own result is clean when the guard's run for the lease edge begins and changes while that run is under way (right after the run's own STARTED mark): the stop decided in the same run reads the result NOW.
+    The interpreter runs an action list without a pause, so the write of the script's result is made by the service handler itself, at the moment the guard writes the STARTED mark."""
+    guard = pk[5] if pk else None
+    w, ha, d = uworld(status="STARTING", origin="auto", t_after=1.0, guard=guard, perm_pkg=(pk[2] if pk else None))
+
+    def set_value(entity, data):
+        w.set(entity, str(data["value"]))
+        if entity == BOOKING and str(data["value"]).startswith("STARTED;"):
+            w.set(FP_LAST, NO_START_RECS[3][1])          # the start script writes its own result in the middle of the guard's run
+    w.service_handlers["input_text.set_value"] = set_value
+    w.set(FP_LAST, REC_YES[0])
+    pressed(w)
+    w.set(SCRIPT, "off")
+    w.set(HOLD, "held")
+    lease_on(w)
+    run(w, 100)
+    return w, d
+
+
+w, d = result_changes_during_run()
+check("[RSF6-6, the script's own result changes to 'did not confirm that it started it' while the guard's run for the lease edge is under way, a hold stands] the run was marked, the stop reads the result NOW: no End is pressed and the guard leaves the run alone",
+      w.state(BOOKING).startswith("STARTED;") and d.presses == 0 and w.state(SESSRES).startswith("LEFT ALONE") and w.state(FP_LAST) == NO_START_RECS[3][1], f"{w.state(BOOKING)} {d.presses} {w.state(SESSRES)[:30]}")
 
 
 # ===========================================================================================================================
@@ -1846,7 +2125,7 @@ def case_edge(pk, bad):
 
 
 def case_press(pk, bad):
-    for kind, want in (("ok", True), ("late", True), ("stale", False), ("status", False), ("status_booked", False), ("window", False)):
+    for kind, want in (("ok", True), ("late", True), ("stale", False), ("status", False), ("status_booked", True), ("window", False)):
         w, d = press_note(kind, pk=pk)
         if bool(foreign_times(w)) != want:
             bad.append(f"SF2-R1 the note at the press is wrong ({kind})")
@@ -1964,8 +2243,8 @@ def case_c3(pk, bad):
     r = person_during_retry("unreadable", pkgs=pk)
     if r["ends"] != 0 or "STARTED" in r["hist"]:
         bad.append("D-11 c a press whose context cannot be read is taken for the script's")
-    elif r["notes"]:
-        bad.append("D-11 c a press whose context cannot be read is written down as a person's")
+    elif not r["notes"]:
+        bad.append("E-2 a press whose context cannot be read is not positively ECCO's: it must be written down as foreign")
 
 
 def case_c3b(pk, bad):
@@ -2258,7 +2537,7 @@ GM = [
     ("the re-read leaves the notice of a stop that cannot be pressed (RSF5-1)", "                  notification_id: ecco_lease_guard_auto_declined\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", "                  notification_id: ecco_lease_guard_auto_declined_x\n              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_stuck\n              - choose:", ("g5",)),
     ("the re-read does not write the guard's result text (RSF5-1)", "value: \"{{ ('LEFT ALONE - the result of the start script", "value: \"{{ ('ENDING - the result of the start script", ("g5",)),
     ("the re-read does not tell the owner (RSF5-1)", "notification_id: ecco_lease_guard_auto_unproven\n                          title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"", "notification_id: ecco_lease_guard_auto_unproven_x\n                          title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"", ("g5",)),
-    ("the notice of the re-read has no sentence about the dongle's protections (RSF5-1)", "and its import ceiling guard still protect this run, whoever started it. Its timer and its restore still end it by themselves.", "and its restore still end it by themselves.", ("g5",)),
+    ("the notice of the re-read has no sentence about the dongle's protections (RSF5-1)", "and its import ceiling guard still protect this run, whoever started it. Its timer ends it at its end time", "and its restore still end it by themselves. Its timer ends it at its end time", ("g5",)),
     ("the notice of the re-read says that ECCO cannot prove yet instead of leaving the run alone (RSF5-1)", "title: \"ECCO: a Free Power run is going on that ECCO leaves alone\"\n                          message: >-", "title: \"ECCO: a Free Power run is going on that ECCO cannot prove yet that it started\"\n                          message: >-", ("g5",)),
     ("the re-read does not stop the automation, the End is pressed anyway (RSF5-1)", "              - stop: \"the start script's own result says that its press did not start this run: nothing is pressed\"", "              - action: persistent_notification.dismiss\n                data:\n                  notification_id: ecco_lease_guard_auto_x", ("g5",)),
     ("the notice counts from the lease flag only (RSF4-2)", "[(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt), (as_timestamp(bk.last_changed, 0) if bk is not none else 0)] | max", "(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt)", ("b",)),
@@ -2318,7 +2597,7 @@ for label, pk_ in T.mutants(PERM_TEXT, PM3):
     got = battery(perm=pk_, cases=("h5",))
     check(f"permission mutant caught: {label}", bool(got), "the battery passed")
 FM = [
-    ("the start script does not write its context id into the helper (E-2)", "            value: \"{{ context.id }}\"", "            value: \"\"", ("h9", "h1")),
+    ("the start script does not write its context id into the helper (E-2)", "            value: \"{{ context.id if context is defined and context is not none else '' }}\"", "            value: \"\"", ("h9", "h1")),
 ]
 for label, old, new, cases in FM:
     for _l, fk in T.mutants(FPS_TEXT, [(label, old, new)]):

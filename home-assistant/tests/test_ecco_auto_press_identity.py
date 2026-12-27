@@ -576,6 +576,7 @@ def battery(guard=None, perm=None) -> list[str]:
         if not w.state(BOOKING).startswith("STARTING;"):
             bad.append("the press marks STARTING")
         w, ha, d = uworld(guard=gd, perm_pkg=pm)
+        w.ctx_of[STARTBTN] = own_ctx(w)            # round 11 (E-2): the stored context of the button carries the script's own id
         w.set(OPFLAG, "on")
         run(w, 1)
         if not w.state(BOOKING).startswith("STARTING;"):

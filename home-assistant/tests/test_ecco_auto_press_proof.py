@@ -439,6 +439,17 @@ def pressed(w):
     run(w, 1)
 
 
+def owner_pressed(w):
+    """A press of the start button that is NOT the start script's (the owner's own press, or another automation's): a fresh context id, the helper is not touched; then one second."""
+    saved = getattr(w, "state_ctx", None)
+    w.state_ctx = {"user_id": None, "id": T.new_ctx_id("owner")}
+    try:
+        w.set(STARTBTN, S.local_str(w.t))
+    finally:
+        w.state_ctx = saved
+    run(w, 1)
+
+
 # the proof table: the final result text of the start script, read when the script has finished
 TABLE = [
     ("CANCELLED - scheduled Free Power cancelled before it started", "CANCELLED"),
@@ -488,7 +499,7 @@ w, ha, d = uworld()
 pressed(w)
 w.set(SCRIPT, "off")
 run(w, 20)
-pressed(w)                                         # an owner presses the start button after the script has finished
+owner_pressed(w)                                   # an owner presses the start button after the script has finished
 lease_on(w)
 w.set(HOLD, "held")
 run(w, 120)
@@ -735,7 +746,7 @@ def battery(guard=None, perm=None, msg=None) -> list[str]:
         pressed(w)
         w.set(SCRIPT, "off")
         run(w, 20)
-        pressed(w)
+        owner_pressed(w)
         lease_on(w)
         w.set(HOLD, "held")
         run(w, 120)
