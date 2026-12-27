@@ -902,7 +902,7 @@ def other_booking_note(pk=None):
 
 def edge_note(kind, pk=None):
     """The lease edge writes the note too, for a press whose state change Home Assistant never saw (a silent change of the button's time). kind: ok (control), window (the lease reads on after the booking's
-    window), status (the booking says STARTED), early (the press time is from before the booking's window), armed (the start script is still running and the armed helper turned off a few seconds
+    window), status (the booking says STARTED: since round 13 a later run, see RSF8-1), judged (the booking says JUDGED), early (the press time is from before the booking's window), armed (the start script is still running and the armed helper turned off a few seconds
     before the press: the press time alone shows it)."""
     if kind == "armed":
         w, ha, d = uworld(guard=(pk[5] if pk else None), perm_pkg=(pk[2] if pk else None))
@@ -911,7 +911,7 @@ def edge_note(kind, pk=None):
         silent_button(w, ha, w.t - 1.0)
         lease_on(w)
         return w, d
-    w, ha, d = owner_press_world(status=("STARTED" if kind == "status" else "STARTING"), pk=pk)
+    w, ha, d = owner_press_world(status=("STARTED" if kind == "status" else "JUDGED" if kind == "judged" else "STARTING"), pk=pk)
     if kind == "early":
         w.changed_at[SCRIPT] = B - 10000.0
         silent_button(w, ha, B - 7200.0)
@@ -1007,9 +1007,14 @@ check("[the lease edge] a press made after the script finished, whose state chan
 w, d = edge_note("armed")
 check("[the lease edge] a press made after the armed helper turned off, while the start script is still running, is written down when the lease reads on (the press time alone shows it), and the run is not marked",
       w.state(REASON) == f"FOREIGN;{int(B)}" and w.state(BOOKING).startswith("STARTING;"), f"{w.state(REASON)} {w.state(BOOKING)}")
-for kind, why in (("window", "the lease reads on after the booking's window"), ("status", "the booking says STARTED"), ("early", "the press time is from before the booking's window")):
+for kind, why in (("window", "the lease reads on after the booking's window"), ("judged", "the booking says JUDGED (its verdict is in)"), ("early", "the press time is from before the booking's window")):
     w, d = edge_note(kind)
     check(f"[the lease edge] no note when {why}", not foreign_times(w), f"{foreign_times(w)} {w.state(BOOKING)}")
+# round 13 (RSF8-1, one booking one run): a booking that says STARTED, with a press that is LATER than its STARTED mark and a lease that turned on after that press, is a later run: the note FOREIGN is written (it used to be
+# the rule that a STARTED booking is never touched by the lease-edge note; that rule is superseded by round 12 F-1 and RSF8-1), the booking still says STARTED and no End is pressed
+w, d = edge_note("status")
+check("[the lease edge, RSF8-1] the booking says STARTED and the press is later than its mark with a lease that turned on after it: a later run, the note FOREIGN is written, the booking stays STARTED, nothing is pressed",
+      w.state(REASON) == f"FOREIGN;{int(B)}" and w.state(BOOKING).startswith("STARTED;") and d.presses == 0, f"{w.state(REASON)} {w.state(BOOKING)} {d.presses}")
 # the press itself
 w, d = press_note("ok")
 check("[the press] a press made after the script finished is written down at once (before any lease), the booking stays STARTING", w.state(REASON) == f"FOREIGN;{int(B)}" and w.state(BOOKING).startswith("STARTING;"), f"{w.state(REASON)} {w.state(BOOKING)}")
@@ -2144,9 +2149,9 @@ def case_other(pk, bad):
 
 
 def case_edge(pk, bad):
-    for kind in ("ok", "armed", "window", "status", "early"):
+    for kind in ("ok", "armed", "window", "status", "judged", "early"):
         w, d = edge_note(kind, pk=pk)
-        if (w.state(REASON) == f"FOREIGN;{int(B)}") != (kind in ("ok", "armed")) or (kind == "armed" and not w.state(BOOKING).startswith("STARTING;")):
+        if (w.state(REASON) == f"FOREIGN;{int(B)}") != (kind in ("ok", "armed", "status")) or (kind == "armed" and not w.state(BOOKING).startswith("STARTING;")) or (kind == "status" and not w.state(BOOKING).startswith("STARTED;")):
             bad.append(f"D-7 the lease-edge note is wrong ({kind})")
 
 
