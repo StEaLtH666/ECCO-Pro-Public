@@ -308,13 +308,14 @@ script:
                         - variables:
                             attempts_before: "{{ states('sensor.ecco_clock_dongle_free_power_start_attempts_since_boot') }}"
                         # E-2 (round 11): this run's own context id, written right BEFORE the press, in the same run. It gates nothing: if the write fails the press is made all the same and the guard then
-                        # cannot tell it from a foreign press (it leaves the run alone: the safe direction).
+                        # cannot tell it from a foreign press (it leaves the run alone: the safe direction). Home Assistant always defines `context` in a script run; the test interpreters of the other suites do not,
+                        # so an undefined context writes an empty text (nothing then matches: the same safe direction).
                         - action: input_text.set_value
                           continue_on_error: true
                           target:
                             entity_id: input_text.ecco_free_power_start_press_context
                           data:
-                            value: "{{ context.id }}"
+                            value: "{{ context.id if context is defined and context is not none else '' }}"
                         - action: button.press
                           continue_on_error: true
                           target:
