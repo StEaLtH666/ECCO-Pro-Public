@@ -625,8 +625,9 @@ if has_script:
 monitor_gate = "return id(dump_active_persisted) && !id(dump_restore_requested) &&\n                     !id(dump_operation_in_progress);"
 check("active-lease monitor gate no longer suppresses itself on dump_recovery_metadata_corrupt",
       monitor_gate in text)
-check("dump_controller_tick keeps its own corrupt guard",
-      "id(dump_operation_in_progress) || id(dump_recovery_metadata_corrupt)) {\n            return;" in text)
+# fw25 (DUMP-7, pull request 96; chain entry fw25): the same guard now ends with the recovery latch term, so the pinned text carries it; the corrupt-metadata term is still checked exactly as before
+check("dump_controller_tick keeps its own corrupt guard (and, since fw25, stays silent while the recovery latch is set)",
+      "id(dump_operation_in_progress) || id(dump_recovery_metadata_corrupt) ||\n              ecco_r1::urm_latch(ecco_r1::r1_rt().urm)) {\n            return;" in text)
 
 # ===========================================================================
 print("")
