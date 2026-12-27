@@ -926,7 +926,7 @@ GM = [
     ("a lease from unavailable is marked whatever the booking says", "             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')) }}", "             or (trigger.id == 'lease') }}"),
     ("a Home Assistant start gives up the mark (the old rule)", "  # THE PRESS MARK (review findings", "      - condition: template\n        value_template: \"{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') and trigger.id == 'start' }}\"\n      - action: input_text.set_value\n        target:\n          entity_id: input_text.ecco_auto_booking_free_power\n        data:\n          value: \"{{ 'BOOKED;' ~ (states('input_text.ecco_auto_booking_free_power').split(';')[1:] | join(';')) }}\"\n\n  # THE PRESS MARK (review findings"),
     ("the restart note is not written at a Home Assistant start", "                  value: \"{{ 'RESTART;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0)) }}\"", "                  value: \"\""),
-    ("the restart note is wiped when the lease flag reads off after a restart (the old clearing)", "            {{ rs if ((starting and trigger.id == 'lease_off' and rs.startswith('RESTART;')) or (held and rs == 'FOREIGN;' ~ (bk[2] | int(0)))) else '' }}", "            {{ '' }}"),
+    ("the restart note is wiped when the lease flag reads off after a restart (the old clearing)", "            {%- else -%}{{ rs if ((starting and trigger.id == 'lease_off' and rs.startswith('RESTART;')) or (held and rs == 'FOREIGN;' ~ (bk[2] | int(0)))) else '' }}{%- endif -%}", "            {%- else -%}{{ '' }}{%- endif -%}"),
 ]
 for label, gk in T.mutants(GUARD_TEXT, GM):
     got = battery(guard=gk)
