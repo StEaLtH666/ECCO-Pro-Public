@@ -954,7 +954,17 @@ def case_off_answers(pk, bad):
             bad.append(f"RSF7-3 the Off answer of a run that is ECCO's or over changed ({status}, lease {lease}, note {note[:8]!r}): {ans[:40]}")
 
 
+def run_over_text(guard):
+    """The template of the variable run_over in the first variables step of the guard automation."""
+    a = [x for x in guard["automation"] if x["id"] == "ecco_lease_guard_auto_free_power"][0]
+    return next(act["variables"]["run_over"] for act in a["actions"] if isinstance(act, dict) and "variables" in act and "run_over" in act["variables"])
+
+
 def case_later(pk, bad):
+    # STRUCTURAL PIN (the simulator gives the same result with or without it once the note is written in the same run; in Home Assistant the variables of the first step are rendered once, so the run that first sees a later
+    # run would still decide with the old run_over): the variable run_over reads later_run itself, not only the notes. Found by the mutant 'run_over without later_run', which survived the behaviour cases in the simulator.
+    if "later_run" not in run_over_text(pk[5]):
+        bad.append("RSF8-1 the variable run_over does not read later_run (the first run that sees a later run would still end it)")
     for order, user, want in (("new", None, 0), ("new", OWNER, 0), ("link", None, 0), ("refused", None, 1), ("own", None, 1), ("unread", None, 1)):
         w, d = later_hold(order, user, pk=pk)
         if d.presses != want:
