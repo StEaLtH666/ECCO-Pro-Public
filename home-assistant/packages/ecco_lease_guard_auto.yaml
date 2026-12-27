@@ -222,7 +222,7 @@ automation:
           # script pressed was not started by that press: the dongle refuses a press while Free Power is active). And the script's OWN result for this booking (written since a minute before the booked start):
           # fp_rec_pressed = its words say it pressed and the dongle did not refuse (a start under way, STARTED OK, a transaction that began, or an outcome it could not confirm); fp_rec_no_start = its words
           # say that ITS OWN press did not start this run (RSF5-1, round 10): the dongle's gate refused the press and nothing was written, or the script was waiting, or it pressed nothing, or its press never reached
-          # the dongle, or Free Power was found active at the end without the script having confirmed that it started it. Such a result means that a run that is going on was started by somebody else's press.
+          # the dongle, or Free Power was found active at the end without the script having confirmed that it started it. With such a result the guard cannot prove that a run that is going on was started by the script's own press (it is somebody else's press, or a late start of the script's own press that the script could not confirm).
           # The restart recovery's own text (UNCONFIRMED ... this schedule did not confirm) is NOT among these words: the script was killed by the restart and says nothing about its press (FPD-23 stays).
           lease_ts: >-
             {%- set ls0 = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
