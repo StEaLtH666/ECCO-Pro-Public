@@ -637,7 +637,7 @@ check("[RSF8-1] the guard header, SAFETY.md and the contract say that a press of
       and "Round 13 (27 Dec 2026 evening" in CONTRACT and "RSF8-1" in CONTRACT and "later than the booking record's own last change" in CONTRACT and "Stated cost: a refused second press followed by a short link drop" in CONTRACT, "")
 _unreadable_len = len(off_unit("BOOKED", "unavailable", "", "off")[0])
 check("[RSF8-2] SAFETY.md, the permission comment and the contract say that the Off answer is CHECKING, never the plain OK, while ECCO cannot read the lease flag and has not proved a run of its own; the length in the contract is the real one",
-      "If you tap Off while ECCO cannot read just now whether a run is going on" in SAFETY and "the answer also says CHECKING and never the plain OK" in SAFETY and "the plain OK stays only while the dongle's flag reads off and nothing is being started" in SAFETY
+      "If you tap Off while ECCO cannot read just now whether a run is going on" in SAFETY and "the answer also says CHECKING and never the plain OK" in SAFETY and "the plain OK stays only while the dongle's flag reads off and no start of a press that was not ECCO's own is under way" in SAFETY
       and "RSF8-2 (round 13): a lease flag that reads neither on nor off" in PERM_TEXT and "promises nothing and gets the plain OK" not in PERM_TEXT
       and "(b) RSF8-2, and round 12 (b) stated in full" in CONTRACT and "ECCO cannot read just now whether a run is going on" in CONTRACT and f"({_unreadable_len} characters, limit 255)" in CONTRACT, f"{_unreadable_len}")
 

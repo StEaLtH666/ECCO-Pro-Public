@@ -465,7 +465,7 @@ anyway). Only stricter: the guard ends fewer runs, never more.
 CANCELLED booking) when the dongle's lease flag could not be read (a short link drop: the flag reads unavailable or unknown). Reproduced with the real packages: helper write failed, ECCO's own run active, a link drop, Off: the plain OK. Now, when the lease flag
 reads neither on nor off and the booking is not STARTED (or says STARTED but is over), the answer says CHECKING, that ECCO cannot read just now whether a run is going on, that it will not end a run it has not proved is its own, and names END FREE POWER - RESTORE NOW
 (227 characters, limit 255). A booking that says STARTED and is not over still answers ENDING with an unreadable flag: ECCO proved that run is its own and the guard presses End as soon as the flag reads again and the dongle confirms the run. The plain OK stays only
-while the flag reads off and the dongle is not starting something.
+while the flag reads off and no start of a press that was not ECCO's own is under way.
 
 **Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
 minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`

@@ -772,7 +772,7 @@ script:
                   # ECCO cannot read whether a run is going on (a run of its own whose identity write failed, or the owner's run, may be going on all the same), so the answer says CHECKING, that ECCO cannot read just now whether a run
                   # is going on, that it will not end one it has not proved is its own, and names the End button (the words differ from the readable case: they do not claim that a run is going on). A booking that says STARTED and is
                   # not over still answers ENDING below with an unreadable flag: ECCO proved that run is its own and the guard presses End as soon as the flag reads again and the dongle confirms the run. The plain OK stays only
-                  # while the flag reads OFF (nothing is going on) and the dongle is not starting something.
+                  # while the flag reads OFF and no start of a press that was not ECCO's own is under way.
                   - conditions:
                       - condition: template
                         value_template: >-
