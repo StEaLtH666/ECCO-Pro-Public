@@ -96,6 +96,18 @@ sensor that fails closed on any unknown state; the priority order (stop and rest
 manual action or pause, confirmed plan, advice); coordination with SMR1, which shares the request numbers. Then offline
 proofs, the private-pattern scan, CI and a separate owner commissioning for each capability with a supervised first run.
 
+**Owner direction of 23 Dec 2026 (recorded 25 Dec): automatic Free Power and Dump to Grid.** The owner wants both to become automatic, without ever giving the
+Intelligence the right to start anything. The route is a separate, simple arranger in Home Assistant that books ONE dated session at a time, only while a
+standing permission the owner gave is valid (rule A10-P, `docs/intelligence/INTELLIGENCE_FOUNDATION_CONTRACT.md` section 7.1), with the dongle keeping the last
+word. Five steps, each moved up separately and only by the owner: supervised (owner-armed, watched), owner-armed and left alone, supervised automatic, automatic
+with notice, fully automatic. Free Power is built offline first (evidence record, export-permission record, permission, arranger, guard, own messages) and stays
+OFF and not installed. One review blocker (B5: the checks are re-read about once a minute, not at the very moment of the press) is closed offline in round 3: the Free Power start script now reads the permission and the readiness
+at the very moment of each press of an automatic booking (one extra condition, owner bookings unchanged); the changed script is a commissioned, installed file, so installing it is a separate owner decision, and
+it must be installed before stage 2. In round 4 the run's identity was made proof-based (an End tapped in the seconds of a start no longer stops the guard, a stalled or restarted start keeps its mark, an owner's own run after a refused start is never taken for ECCO's), and the verdict of a run that never started now says so in plain words. Dump to Grid is **solar-surplus-first** and **parked**: it may sell only energy that came from the sun, only with HIGH forecast
+confidence that has been earned on at least 60 comparable days, never above the permitted export figure (a setting the owner can change, never a number in the
+code) and never below the owner's reserve; buying cheap at night to sell dear is out of scope. A would-have-dumped log must show real value before any Dump
+arranging is built; that is not expected before spring 2027.
+
 ## Stage 5: new behaviour that needs its own design (only if still wanted)
 
 Each a separate change with offline proofs, an independent review and a supervised live proof; firmware changes are flashed
@@ -111,6 +123,10 @@ only with no recovery obligation open:
 - Optionally, a firmware-published "who owns the inverter" entity.
 
 ## Stage 6: autonomy evaluation
+
+The automatic Free Power and Dump to Grid path above is the first capability evaluated here. Its entry conditions are in the stage ladder of the owner's direction
+(Stage 4): nothing is automatic until the supervised proofs, the independent review and the owner's own acceptance of the rule text have all happened, and a failed
+or uncertain automatic run pauses that function until the owner switches it on again.
 
 Per capability, and only after that capability has passed its Stage 4 supervised run and any Stage 5 proof it depends on,
 has run long enough to judge, has had long-run hardware validation, **and** has an independent safety review of unattended

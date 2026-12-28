@@ -72,6 +72,11 @@ ATTR_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$")
 PATTERN_RE = re.compile(r"[a-z0-9_]{1,80}")
 PATTERN_MAX_COUNT = 40
 PREFIX_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+_$")
+# D-8 (26 Dec 2026): the download's conditional sections whose Geek Mode text and catalogue entry are still to come. `diagnostics` adds a section only with a switch on (the solar coordination
+# block, default OFF); such a section needs a text in tools/geek_mode_texts_intelligence.py and a regenerated catalogue like any other. Until that change lands, the section is DECLARED here and the tool
+# names it in its output (it is neither an exception nor silently skipped). Only a section the code really adds can be listed; a text for a listed section is refused (remove the entry so the section is
+# catalogued); every OTHER conditional section is UNCATALOGUED as before.
+DIAG_TEXT_PENDING = ("solar_coordination",)
 
 # HA entity domains whose entities carry a state a reader can show; the prefix `ecco_intel_` in each is discovered automatically
 DISCOVER_DOMAINS = ("automation", "binary_sensor", "button", "counter", "datetime", "event", "input_boolean", "input_datetime",
@@ -152,6 +157,86 @@ def dict_literal_keys(tree: ast.Module, name: str, rel: str) -> set[str]:
     return keys
 
 
+def _own_nodes(fn: ast.AST):
+    """Every statement and expression of a function, without the bodies of the functions, lambdas and classes defined inside it."""
+    stack = list(reversed(fn.body))
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue                                                                   # a nested function or class: its returns are not this function's
+        yield n
+        stack.extend(reversed(list(ast.iter_child_nodes(n))))
+
+
+_DIAG_SHAPE = ("custom_components/ecco_intelligence/coordinator.py: the diagnostics download has a shape that tools/geek_mode_coverage.py cannot read ({why}). It reads (a) `diagnostics` returning one dict "
+               "literal with string keys, or (b) `_base_diagnostics` returning that literal and `diagnostics` taking its result, adding sections with `out[\"name\"] = ...` (also inside an `if`) and returning it. "
+               "Update the tool; never skip a section")
+
+
+def diag_section_keys(coord: ast.Module) -> tuple[list[str], list[str]]:
+    """(the keys of the dict literal the download is built from, the keys `diagnostics` adds to it by itself), from the coordinator's source (D-8, 26 Dec 2026).
+
+    Shape (b) is the one since the solar notebook: `_base_diagnostics` holds the literal and `diagnostics` adds the sections that exist only with a switch on. Shape (a), a literal returned by `diagnostics`
+    itself, is still read (the tree before that change). Anything the tool cannot read with certainty (a returned value that is not a literal, a key that is not a string, an update(), a second method of
+    the same name) is a UniverseError: a section can never drop out of the count by a change of shape."""
+    fns: dict[str, list] = {}
+    for n in ast.walk(coord):
+        if isinstance(n, ast.FunctionDef) and n.name in ("diagnostics", "_base_diagnostics"):
+            fns.setdefault(n.name, []).append(n)
+    if len(fns.get("diagnostics", [])) != 1 or len(fns.get("_base_diagnostics", [])) > 1:
+        raise UniverseError(_DIAG_SHAPE.format(why="not exactly one method `diagnostics` and at most one `_base_diagnostics`"))
+
+    def literal_returns(fn) -> list[str]:
+        keys: list[str] = []
+        returns = [n for n in _own_nodes(fn) if isinstance(n, ast.Return)]
+        if not returns:
+            raise UniverseError(_DIAG_SHAPE.format(why=f"`{fn.name}` returns nothing"))
+        for r in returns:
+            k = _str_keys(r.value) if r.value is not None else None
+            if not k:
+                raise UniverseError(_DIAG_SHAPE.format(why=f"`{fn.name}` returns something that is not a dict literal with string keys"))
+            keys += [x for x in k if x not in keys]
+        return keys
+
+    diag = fns["diagnostics"][0]
+    if "_base_diagnostics" not in fns:
+        return literal_returns(diag), []
+    base = literal_returns(fns["_base_diagnostics"][0])
+    state = {"var": None, "returned": False}
+    extra: list[str] = []
+
+    def is_base_call(v: ast.AST) -> bool:
+        return (isinstance(v, ast.Call) and not v.args and not v.keywords and isinstance(v.func, ast.Attribute) and v.func.attr == "_base_diagnostics"
+                and isinstance(v.func.value, ast.Name) and v.func.value.id == "self")
+
+    def walk(body: list) -> None:
+        for s in body:
+            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant):
+                continue                                                           # a docstring
+            if isinstance(s, ast.If):
+                walk(s.body)
+                walk(s.orelse)
+                continue
+            if isinstance(s, ast.Assign) and len(s.targets) == 1:
+                t = s.targets[0]
+                if isinstance(t, ast.Name) and state["var"] is None and is_base_call(s.value):
+                    state["var"] = t.id
+                    continue
+                if (isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and state["var"] is not None and t.value.id == state["var"]
+                        and isinstance(t.slice, ast.Constant) and isinstance(t.slice.value, str)):
+                    extra.append(t.slice.value)
+                    continue
+            if isinstance(s, ast.Return) and isinstance(s.value, ast.Name) and state["var"] is not None and s.value.id == state["var"]:
+                state["returned"] = True
+                continue
+            raise UniverseError(_DIAG_SHAPE.format(why=f"`diagnostics` does something the tool does not read, at line {s.lineno}"))
+
+    walk(diag.body)
+    if state["var"] is None or not state["returned"]:
+        raise UniverseError(_DIAG_SHAPE.format(why="`diagnostics` does not take the result of `_base_diagnostics` and return it"))
+    return base, [x for i, x in enumerate(extra) if x not in extra[:i]]
+
+
 def _slug(text: str) -> str:
     """Home Assistant's entity-id slug of a name: lower case, every run of other characters one underscore."""
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
@@ -230,6 +315,8 @@ class Universe:
     dq_values: list
     decision_labels: list
     decision_titles: dict
+    diag_conditional: list = dataclasses.field(default_factory=list)   # the sections `diagnostics` adds by itself (present only with a switch on)
+    diag_pending: list = dataclasses.field(default_factory=list)       # those of them declared in DIAG_TEXT_PENDING: not yet catalogued, named in the tool's output
 
     def by_ident(self) -> dict:
         return {e.ident: e for e in self.entities}
@@ -741,13 +828,9 @@ def build_universe(root: Path | None = None) -> Universe:
     if not redact:
         raise UniverseError("custom_components/ecco_intelligence/diagnostics.py has no TO_REDACT set")
     coord = _tree(root, "custom_components/ecco_intelligence/coordinator.py")
-    sections: list[str] | None = None
-    for node in ast.walk(coord):
-        if isinstance(node, ast.FunctionDef) and node.name == "diagnostics":
-            for r in [n for n in ast.walk(node) if isinstance(n, ast.Return)]:
-                k = _str_keys(r.value) if r.value is not None else None
-                if k:
-                    sections = k
+    base_keys, wrapper_keys = diag_section_keys(coord)
+    pending = [k for k in wrapper_keys if k in DIAG_TEXT_PENDING and k not in base_keys]
+    sections = base_keys + [k for k in wrapper_keys if k not in base_keys and k not in pending]
     if not sections:
         raise UniverseError("coordinator.diagnostics has no dict-literal return")
     names_tree = _tree(root, "custom_components/ecco_intelligence/entity_base.py")
@@ -774,7 +857,8 @@ def build_universe(root: Path | None = None) -> Universe:
         expected_update_s=float(const.TICK_S), stale_after_s=stale_after, redact_keys=redact, diag_sections=sections,
         envelope_unpublished=unpublished, site_reading_keys=sorted(ac.SITE_READING_KEYS), card_reads=card,
         dashboard_entities=dash, status_values=list(ac.SystemStatus.ALL), dq_values=list(ac.DataQuality.ALL),
-        decision_labels=labels, decision_titles={sd.display_label(d): sd.DECISION_TITLES[d] for d in sd.DECISION_IDS})
+        decision_labels=labels, decision_titles={sd.display_label(d): sd.DECISION_TITLES[d] for d in sd.DECISION_IDS},
+        diag_conditional=list(wrapper_keys), diag_pending=pending)
 
 
 def universe_friendly_names(root: Path | None = None) -> dict:
@@ -938,6 +1022,11 @@ def build_exceptions(u: Universe, T, problems: list) -> list:
     # this tree's code HAS the section (below); otherwise it waits unused and is neither an orphan nor an exception. It cannot hide a
     # missing text: a section the code has and neither table describes is UNCATALOGUED, and a key in both tables is refused.
     arriving = T.DIAG_SECTIONS_ARRIVING
+    for key in DIAG_TEXT_PENDING:
+        if key not in u.diag_pending:
+            problems.append(f"DIAG_TEXT_PENDING lists {key}, but the diagnostics method no longer adds that section by itself: remove it from the list")
+        elif key in T.DIAG_SECTIONS or key in arriving:
+            problems.append(f"DIAG_TEXT_PENDING lists {key}, which has a text now: remove it from the list so that the section is catalogued")
     for key in sorted(set(T.DIAG_SECTIONS) & set(arriving)):
         problems.append(f"diagnostics section {key} has a text in DIAG_SECTIONS and in DIAG_SECTIONS_ARRIVING: keep one")
     for key, text in sorted(arriving.items()):
@@ -1571,10 +1660,15 @@ def render_ledger_md(ledger: dict, cat: dict, T) -> str:
 # build everything, write or check
 # ---------------------------------------------------------------------------------------------------------------------
 
+LAST_NOTES: list[str] = []         # facts about the last build that belong in the tool's output, not in the committed files (D-8)
+
+
 def build_all(repo_root: Path, out_root: Path, shape_path: Path | None) -> dict:
     import geek_mode_texts_intelligence as T  # noqa: PLC0415 - the texts live beside the tool
 
     u = build_universe(repo_root)
+    LAST_NOTES[:] = [f"the diagnostics section {k} (added by `diagnostics` only with a switch on) has no Geek Mode text and no catalogue entry yet: it is named in DIAG_TEXT_PENDING; "
+                     f"add its text to tools/geek_mode_texts_intelligence.py, regenerate and remove the entry" for k in u.diag_pending]
     cat = build_catalogue(u, T)
     errs = validate_catalogue(cat)
     errs += coverage_problems(cat, u)
@@ -1632,12 +1726,16 @@ def main(argv: list[str] | None = None) -> int:
             print("run: python tools/geek_mode_coverage.py   (then review the diff)")
             return 1
         print("geek-mode coverage files match a fresh regeneration")
+        for note in LAST_NOTES:
+            print(f"  NOTE: {note}")
         return 0
     for rel, data in files.items():
         p = out / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
         print(f"wrote {rel} ({len(data)} bytes)")
+    for note in LAST_NOTES:
+        print(f"  NOTE: {note}")
     return 0
 
 

@@ -275,8 +275,9 @@ print("[4b] the placeholder guard: a render with Octopus placeholder ids left is
 # ===========================================================================
 _, rep_generic = R.render_tree(PUB, site())
 left = R.placeholders_left(rep_generic)
-check("the generic render names the one package that holds the placeholder ids, with a count above 40",
-      list(left) == ["home-assistant/packages/ecco_pro.yaml"] and left["home-assistant/packages/ecco_pro.yaml"] >= 40, str(left))
+check("the generic render names the two packages that hold the placeholder ids (the main package and, since pull request 96, the automatic value package), with a count above 40 and above 10",
+      sorted(left) == ["home-assistant/packages/ecco_auto_value.yaml", "home-assistant/packages/ecco_pro.yaml"]
+      and left["home-assistant/packages/ecco_pro.yaml"] >= 40 and left["home-assistant/packages/ecco_auto_value.yaml"] >= 10, str(left))
 check("after a render with an octopus block no placeholder id is left (the count is zero)", R.placeholders_left(rep) == {}, str(R.placeholders_left(rep)))
 msg = R.placeholder_message(left)
 check("the loud message names the file and the count, says the sensors read unavailable and names both ways out (the octopus block, the opt-out flag)",

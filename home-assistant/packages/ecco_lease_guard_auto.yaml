@@ -1,0 +1,890 @@
+# ECCO Pro - LEASE GUARD for AUTOMATIC Free Power runs only (work item A8 of the automatic-path spec, section 4.1): end an automatic run when the owner turns the permission off or it is suspended, a hold is set, a
+# setting the run depends on is lost, the price stops being free (or cannot be read) at a half-hour, or the lease does not match the booking.
+#
+# NOT INSTALLED, NOT LIVE-PROVEN. Offline only. ONE guard, ONE press. It only ever presses the existing END FREE POWER - RESTORE NOW button, writes its own result text, one stop-pending helper pair and the
+# STARTING and STARTED marks of the booking record, and raises persistent notifications. It never arms, starts, books or stages anything, never writes a register and never touches a schedule helper. It is a SOFT guard: it
+# runs in Home Assistant. If Home Assistant is lost, the dongle's own protective stops keep working on their own (its timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import
+# ceiling guard are unchanged and keep running; see TWO DIFFERENT THINGS below for what each of them does).
+#
+# AN AUTOMATIC RUN ONLY (review finding FPD-2). The arranger's booking record (input_text.ecco_auto_booking_free_power: <status>;<number>;<start>;<end>;<power>;<minutes>;<source>) says what the booking
+# is: BOOKED (armed, waiting), STARTING (its start was pressed), STARTED, CANCELLED (disarmed before its start) or JUDGED (its verdict is in). THIS guard writes STARTING and STARTED.
+#
+# THE RUN KEEPS ITS IDENTITY FROM THE PRESS (review findings FPD-1-R and FPD-5-R; round 4: FPD-11 to FPD-14). The origin record (AUTO;...) is cleared whenever the armed helper turns off, and the armed helper turns off for many reasons
+# in the seconds between the press of the start button and the moment the dongle's lease reads active (the owner's Off, the schedule gate, a restart): a run whose identity depended on the origin record
+# at the moment the lease turns on would then be unknown to this guard and nothing could end it but its own timer. So the identity is written AT THE PRESS, by the automation
+# ecco_lease_guard_auto_press_mark: when the Free Power start script (script.ecco_free_power_start_scheduled, running) presses the start button (or the dongle's operation flag rises) while the booking is BOOKED,
+# its start has come (30 seconds before it to 15 minutes after it), the schedule is armed for exactly that start, the origin record still says the arranger booked it (AUTO, same start) AND the press is POSITIVELY
+# identified as the start script's own (round 11, E-2, see POSITIVE IDENTIFICATION below), the record moves BOOKED -> STARTING. From then on the booking record, not the origin record, is the run's identity. When the lease then turns on, STARTING becomes STARTED whatever the origin record says now
+# (it may have been cleared by an Off, by the gate or by a restart in between), and every reason below is judged at that moment; an Off, a hold or a lost setting seen in the seconds of a start is therefore
+# kept and acted on as soon as the lease is verified running, also when the lease flag first reads on from unavailable after a short link drop during the start. WHAT A RESTART KEEPS (review finding
+# FPD-23, round 5): a Home Assistant restart in the middle of a start keeps an OFF (the permission helper's own off state is read again at the mark and the run is ended once), and it keeps the mark; it
+# does NOT keep a hold or a lost setting that came BEFORE the restart: at the mark only the owner's explicit Off is judged, and a hold or lost setting that is already standing is acted on only when it
+# CHANGES again afterwards, so the owner sets it again (or taps Off). The behaviour follows the rule that a restart never ends a run by itself.
+# THE MARK IS RETRIED (review finding FPD-22, round 5). The lease edge is not the only chance: while the booking still says STARTING (or BOOKED, RSF3-2) and the lease reads on, the minute tick tries the same mark again
+# (a start button that was unavailable or unreadable at the edge, for example because the link came back with the lease flag first, is read again a minute later). A mark made at a tick judges
+# the permission, the hold, the readiness AND THE PRICE as the lease edge does (review finding P96SF-4, round 6: the price is judged at once at a tick mark, not only at the next half-hour). A start button
+# whose time cannot be read (unknown or unavailable: Home Assistant loses a button's time when it was unavailable at the last save) NEVER marks a run as ECCO's, also not after a restart whose note names this booking
+# (decision D-10 of 26 Dec, review finding RSF3-1): the run stays unmarked, the minute tick looks again, and it is marked only when a readable time later proves the script's own press.
+# THE GUARD ENDS A RUN ONLY WHEN IT CAN PROVE IT STARTED IT (review findings P96SF-1 and P96SF-2, round 6, SF2-R1 to SF2-R6, round 7, and RSF3-1 to RSF3-6, round 8, and RSF4-1 and D-11 a to c, round 9; they were reproduced in the simulator: an owner's own run after an automatic start
+# that failed inside its transaction was taken for ECCO's after a restart, or a short link drop in which the lease flag came back before the buttons, because its start-button time could not be read, and was then ended). The proof
+# is the press mark of the script itself (the booking says STARTING since the script's own press) together with the READABLE start-button time of that press; a BOOKED booking (a press the press mark never saw) needs the same readable time and more (round 9: see WHAT THE PROOF IS below).
+# An unreadable start-button time is NEVER proof (decision D-10, RSF3-1 and RSF3-2). A press that was NOT the script's is written down THE MOMENT IT IS MADE (round 7, SF2-R1: the automation
+# ecco_lease_guard_auto_press_foreign watches the start button while the booking says BOOKED or STARTING; since round 11 it writes the note for every press that is not positively the script's own, see the POSITIVE
+# identification below) and again when a lease reads on with it: the note FOREIGN;<booked start> in the guard's own text helper
+# (input_text.ecco_auto_guard_stop_reason_free_power). At the lease edge the press time ITSELF must show that it was not the script's (SF2-R5): made after the start script finished, after the armed helper turned off, or later than the
+# script presses. The origin record alone is not enough: while only an OWNER origin record blocks the mark, nothing is written, the run stays unmarked and the guard looks again at every minute tick (the run is marked then, if
+# the origin record reads as the arranger's again). The note stays through a Home Assistant start and through the end of a lease, as long as the booking says STARTING: from then on NOTHING in this booking is marked STARTED
+# (not at a lease edge, not at a minute tick, not for an unreadable button), so the owner's run is left alone. A run that cannot be proved ECCO's and is left alone, while ECCO's booking for it is still open (BOOKED or STARTING; once the schedule has been disarmed and the origin record cleared the run is no longer a candidate and is simply not touched), is never left alone silently: one minute after its lease flag
+# came on, one persistent notice (ecco_lease_guard_auto_unproven) tells the owner. Its words depend on the case (SF2-R4): with the note standing it says that ECCO leaves the run alone; without it, that ECCO cannot prove yet that it
+# started the run, looks again every minute, ends it only if it can then prove it and a reason to stop exists, and that the owner can use End himself to end it now. The notice is dismissed when the run is marked later or when
+# the lease ends. Round 10 (RSF5-1): the notice, in the wording of a run ECCO leaves alone, is also written at once when a stop is decided for a run that was marked STARTED and the start script's own result now says that its own
+# press did not start it (see the second reading of that result, before the stop is decided).
+# WHAT THE PROOF IS (round 9, decisions D-11 a, b and c of 26 Dec, review finding RSF4-1; every chain was reproduced in the simulator first). A mark needs ALL of these: the readable press time of the start button shows the
+# script's own press (above); the press was POSITIVELY identified as the script's own (round 11, E-2: a STARTING booking exists only because the press mark saw a press whose context id was the one the script wrote into its helper, and a BOOKED
+# booking is marked only when the stored context of the button still carries that id) and its context was readable and carries NO user id; the lease flag turned on at or after the press and not before it (a lease that was already on when the script pressed was not started by
+# that press: the dongle refuses a press while Free Power is active; the lease flag's last change is what is read, and a link drop moves it too, so the next rule backs it up); and, for a STARTING booking, the script's own result
+# for this booking does not say that its own press did not start the run (round 10, RSF5-1: the dongle's gate refused it (nothing written), the script was waiting, it pressed nothing, its press never reached the dongle, or
+# Free Power was found active at the end without the script having confirmed that it started it, or round 11, E-3: the dongle gave no answer to the press (the words no answer from the dongle and outcome unconfirmed); the restart recovery's own
+# text, this schedule did not confirm, is not among these words). A BOOKED booking (a press the press mark never saw) needs more: the press at or after the booked start minus one second (the script
+# cannot press earlier: an owner who pressed 5, 30 or 50 seconds before the booked start started his own run, and the script then finds Free Power active, writes BLOCKED and never presses), AND the script's own result for this
+# booking (written since a minute before the booked start) saying that it pressed: a start under way, STARTED OK or a start transaction that began (round 11, E-3: not an outcome it could not confirm); never BLOCKED, refused, cancelled, empty,
+# the text of another time or a text the script did not write. These checks sit in the marks (lease edge and minute tick), NOT in the candidate test, so the unproven-run notice is not lost. A PRESS THAT CARRIES A USER ID IS NEVER
+# ECCO'S (D-11 c): a press by a person (a dashboard call, a phone, or the owner starting the start script himself, whose nested press inherits his user id) carries his user id in the context of the button's state change; a press
+# made by an automation, or by a script an automation calls, carries none (proven on the isolated Home Assistant 2026.12.2 only; the live proof needs one real press on a supervised day). The user id is read AT the press
+# (automation ecco_lease_guard_auto_press_foreign) and kept in the note FOREIGN, because a restart or a rewrite of the button's attributes later gives the state a fresh context without it; it is read again from the button's
+# stored state at the lease edge and at the minute tick. A press that carries a user id can only make this guard leave a run alone (if the owner started the start script himself the run is left alone too: the safe direction).
+# The ABSENCE of a user id is never used as proof, and a context that cannot be read is unproven, not a person: nothing is written and the run is not marked.
+# ONE BOOKING, ONE RUN (round 12, decision F-1 of 27 Dec 2026, review findings RSF7-1 and RSF7-2; both chains were reproduced with the real packages first). Once the dongle's lease flag has read OFF after the booking said STARTED
+# (a normal end, a stop that does not restore, the dead-man switch or the independent F4 stop, a link drop, a Home Assistant restart during which the run ended), NO later lease belongs to that booking: the automation
+# ecco_lease_guard_auto_clear_pending writes the note ENDED;<booked start> into the guard's text helper when the flag turns off while the booking says STARTED, and at a Home Assistant start when the flag then reads off (the dongle
+# can be back before the automations run, so that no off change is ever seen). A STARTED booking with the note ENDED, or with the note FOREIGN (a press made while the flag reads OFF writes it also for a STARTED booking, see
+# ecco_lease_guard_auto_press_foreign), is OVER: the guard presses End for nothing in it, with or without a user id; while the booking is still open it tells the owner in the notice of a run it leaves alone (once the verdict has closed the booking, which happens within about a minute of a stop that does not restore, the guard touches nothing in it); and the owner's Off answers CHECKING (ecco_auto_permission.yaml).
+# A press made while the flag reads ON (a second press during ECCO's own run, which the dongle refuses) is NOT written as foreign and does not disturb ECCO's own run. The booking keeps its status (the verdict of
+# ecco_auto_messages.yaml closes it as before); only the guard's reading of it changes, and only in the stricter direction: the guard ends fewer runs, never more.
+# Round 13 (RSF8-1, 27 Dec 2026 evening, reproduced with the real packages first): the note cannot be written when Home Assistant sees a new press of the start button while it is still starting, before its automations are
+# attached, after ECCO's own run has ended (the lease flag already reads on when the automations start: no off change and no press event reaches them, so no ENDED and no FOREIGN note exists, and the booking still says STARTED).
+# A STARTED booking is then OVER also when the start button's last press is LATER than the booking record's own last change (the moment ECCO's run was marked STARTED: ECCO's own press always comes before that mark) plus one
+# second AND the lease flag turned on at or after that press (a run began with it): see later_run in the guard automation. A refused second press during ECCO's own run comes after the lease flag turned on, so it is not hit.
+# The guard writes the note FOREIGN for such a later run (the clearing automation at a Home Assistant start, the guard itself at its next trigger, the minute tick at the latest), so the answer to Off, which reads the note
+# (ecco_auto_permission.yaml never mentions the start button), says CHECKING. STATED COST: a refused second press followed by a short link drop (the lease flag reads unavailable and then on again after the press) looks like a later
+# run, so the guard then leaves ECCO's own run alone and tells the owner (after a refused press the dongle's status reads REJECTED and the guard would press nothing then anyway). Only stricter: the guard ends fewer runs.
+# TWO DIFFERENT THINGS, KEPT APART (decision D-10 of 26 Dec; the same words are in SAFETY.md and in the contract, section 7.1).
+#   1. THE DONGLE'S OWN PROTECTIVE STOPS: its lease timer, its dead-man switch (a safety stop that works by itself when contact is lost), its import ceiling guard, its independent F4 stop and the owner's own End.
+#      They act on any run, whoever started it, need no proof of who started it, and nothing in this file changes them. They are not all the same kind of stop: the timer and the owner's End put the settings saved before the
+#      run back (the dongle can hold such a restore back, or lock it until a person decides, when its own checks say so); the dead-man switch (300 seconds without a heartbeat from Home Assistant), the import ceiling guard and the
+#      independent F4 stop stop the charging by clearing the Grid ticks of every ticked slot, also the owner's own night charge slot, and, in the default protect-only mode, leave the settings as they are until the owner restores
+#      them: they do NOT put the owner's slot settings back, and his Grid ticks stay off until he acts. The owner can press End or STOP GRID CHARGING on the dongle only through Home Assistant: while Home Assistant is down he cannot,
+#      and only the inverter's own screen (main screen, gear icon, SYSTEM MODE, System2 tab, the Grid boxes of the timer rows) helps then. A refused second press of the start button in the same run overwrites the dongle's status with
+#      REJECTED - Free Power already active for the rest of the run, after which this guard presses nothing (its verdict needs ACTIVE - VERIFIED OK; the safe direction): the dongle's protections and the owner's End are not affected.
+#      The dongle holds its own import ceiling (11,000 W, or the lower supply limit stored on the dongle in amps) and does not read the Home Assistant ceiling value. These stops have corner cases that are on the firmware review's
+#      list and are not changed here: a restore that the dongle holds back or locks, and one code path (finding C3-GAP, read in the firmware, not run) that can leave the import ceiling guard silent in a Free Power run that is
+#      started within 10 minutes of the last raise after an earlier import breach. Before a run, check that no import breach has stopped charging in the last 10 minutes.
+#   2. AUTOMATIC ENDING BY THIS GUARD, for its five reasons below (permission, hold, setting, price, mismatch). It happens ONLY to a run this guard can PROVE ECCO started. For any run it cannot prove it presses
+#      nothing, looks again every minute and tells the owner in a notice.
+# THE PLAIN COST: if the start-button time of ECCO's own run can never be read (for example a Home Assistant restart in the middle of an automatic start that leaves the button without its time), this guard will not end that
+# run by itself for those five reasons. The dongle's own timer still ends it at its end time, its other protective stops above act on their own causes, and the owner can press End Free Power - Restore Now himself (through Home Assistant). The same cost applies when the script's own result for a booking the
+# press mark never saw does not say that it pressed, and when the lease flag turned on before the press (an owner's earlier run followed by a refused press of the script): ECCO then leaves the run alone and tells the owner.
+# It applies too when the script's own result for a STARTING booking says that its own press did not start the run (round 10, RSF5-1: it was waiting, it pressed nothing, its press never reached the dongle, the dongle's gate
+# refused it, or Free Power was found active without its confirmation; round 11, E-3: or it got no answer from the dongle, outcome unconfirmed): a late start of the script's own press that the script could not confirm looks the same,
+# and ECCO leaves that run alone too (the dongle's own timer still ends it at its end time; the dongle can hold that restore back or block it, see below). The same cost applies when the script could not write its press identity
+# (the write of the helper failed): its own press then looks like any other press, and ECCO leaves its own run alone and tells the owner.
+# STARTING IS KEPT UNTIL IT IS PROVEN THAT NOTHING STARTED (review findings FPD-12, FPD-13 and FPD-14). It is never given up on a guess: not when the dongle's readings go stale (an API stall), not at a Home
+# Assistant start, not after a fixed number of seconds. The ONLY proof is the start script's own final result text, read when the script has finished (automation ecco_lease_guard_auto_press_revert), with the
+# dongle's operation flag and lease flag both reading off: a start refused at the dongle's gate (nothing written), a start window that ended, or retries that ended with no start go back to BOOKED (the run did not
+# start; it is judged at its deadline); a start somebody stopped before anything began (CANCELLED or BLOCKED) is closed as CANCELLED. An outcome that is not proven (no answer from the dongle, a transaction that
+# began and failed: the firmware can start late) stays STARTING until its deadline, when the verdict judges it. THE LEASE GUARD WRITES STARTED, once, at the moment a lease turns on inside the window of a STARTING
+# booking whose press was the start script's own (the start script is running, or the last press of the start button was made before the script finished: an owner's own press after the script has finished is never
+# taken for it, and neither is a lease while the origin record says OWNER), or of a BOOKED booking (2 minutes before its start to 15 minutes after it) whose origin record still says the arranger booked it (AUTO with
+# the same start; a start the guard never saw pressed) AND whose READABLE press time proves the script's own press in the same way (RSF3-2: an owner's own press 100 seconds before the booked start, or a start
+# button that cannot be read, marks nothing; the lease is left alone and the owner is told; round 11: such a mark also needs the positive identification). A lease that turns on from unknown or unavailable counts too for a STARTING booking (a short link drop, a restart). A STARTING booking whose press was made
+# BEFORE this Home Assistant run began (a restart in the middle of a start) is marked STARTED too, but at that moment only the owner's explicit Off is judged (a restart never ends a run by itself); an Off,
+# a hold or a lost setting that comes later ends it as for any run. From the mark on the booking is the run's identity and a blip of the dongle link does not change it. A run the owner armed (origin OWNER),
+# a run with no booking, a booking that was cancelled (so an owner's own run at the same time is never taken for it) and a stale record from an earlier day are never touched.
+# LEFT OPEN ON PURPOSE (stated in SAFETY.md too): an owner who presses the start button himself in the seconds after the start script has finished and before the lease reads on is taken to be starting
+# his own run: it is not ended by this guard (the dongle's own timer, dead-man switch and import ceiling guard still protect it). A start whose outcome cannot be proven keeps the arranger from booking again until its deadline.
+# THE RAW START BUTTON WHILE THE START SCRIPT IS RUNNING, AND THE POSITIVE IDENTIFICATION OF THE PRESS (review findings FPD-20, round 5, RSF3-6, round 8, RSF5-1 and RSF5-2, round 10, RSF6-1 and RSF6-2, round 11; decisions E-1 to E-3 of
+# 27 Dec 2026). The start script is running from the moment it begins until it ends: it stages its first attempt, presses, waits for the dongle's answer (up to 15 seconds), then up to two minutes for a start transaction that
+# began to finish, or about 45 seconds more after a press that got no answer, and after a refused attempt it keeps running and tries again for up to ten minutes; an owner CAN press the dongle's own start button in all that time (only his Charge Battery path is refused while the script runs), and so can any other automation of the house.
+# THE ABSENCE OF A USER ID IS NOT PROOF THAT ECCO PRESSED (E-1). Since round 11 a run is ECCO's only on POSITIVE identification of its press: the start script writes the context id of its OWN run into the helper
+# input_text.ecco_free_power_start_press_context right BEFORE every press of the start button (the write gates nothing), and the guard compares it, at the moment of each press, with the context id of the state change of the start
+# button: a press made inside the script's run carries the run's own id, every other press carries another id (isolated Home Assistant 2026.12.2, lab lane p96-lab2: 24 of 24 own presses matched, 26 of 26 foreign presses did not;
+# the PARENT id is NOT used: an automation that the script's own write triggers carries it). Only a REAL new press is compared (the button existed and was not unavailable, the new state is a time and it changed): a restore, a first
+# add, a gone-and-back of the button and a rewrite of its attributes are no presses. ANY OTHER press, with or without a user id, before, during or after the script's own press, also one that the script's own later press overwrites
+# in the button's state, writes the note FOREIGN at that moment while the booking says BOOKED or STARTING and the press is in the booking's window (from a minute before the booked start): nothing in that booking is then marked and no
+# End is pressed, whatever the script's own result says later. The script's words STARTED OK and outcome unconfirmed prove nothing about WHO pressed: RSF6-1 and RSF6-2 were reproduced with the real packages (a press by ANOTHER AUTOMATION
+# of the house, with no user id, was marked as ECCO's and ended at +150 seconds when the script's own press was refused, dropped or lost). The script's own result stays a second check beside the identification: its words that the
+# script was waiting, pressed nothing, saw its press never reach the dongle, was refused at the dongle's gate (nothing written), did not confirm that it started the run, got no answer from the dongle or could not confirm the outcome
+# keep a STARTING mark away (fp_rec_no_start), and the result is read again whenever a stop is decided and before every End press: once it says so the guard presses nothing, clears the pending stop and tells the owner (the notice of a
+# run that ECCO leaves alone). A press that carries a user id is never ECCO's, also when it carries the script's own id (a person who started the start script himself).
+# WHAT STAYS OPEN, said plainly (measured in the isolated simulator and on the isolated Home Assistant only; nothing of this is proven on the real dongle or on the real button entity, which needs one real press on a supervised day):
+# (1) a press that Home Assistant did not SEE made as a state change of the start button, so that this guard never compared it: a press that reaches the dongle by a route other than Home Assistant's button (a tool that talks to the
+# dongle's own interface directly), a press made while Home Assistant was restarting or busy, or the sixth press of a burst that the guard's queue of five waiting runs drops. For the WHOLE TIME from the start of the start script
+# until it ends, which includes its wait for the dongle's answer (up to about two minutes) and, after a refused attempt, its retries (up to ten minutes), ECCO's own press
+# (identified, so the booking says STARTING) and such an unseen press can both exist, and nothing this guard reads tells whose press started the run: the script's own result decides, and THE SCRIPT'S OWN RESULT CAN ITSELF BE WRONG: it
+# writes STARTED OK for somebody else's run whenever its own press was refused or dropped and Free Power turned active within its wait (its test accepts any rise of the operation flag or the lease flag). In that case the guard marks the
+# run and may end it for one of its five reasons; the End press asks the dongle to put the settings saved before the run back (the dongle can hold that restore back, see above), the safe direction, only unwelcome, and the dongle's own
+# protective stops are not affected. (2) A press by a person that Home Assistant did not see at the moment it was made leaves no user id to read afterwards: it is case (1). (3) The identification needs the helper: if the write of the
+# helper fails, ECCO's own press looks like any other press and ECCO leaves its own run alone (the plain cost above). (4) THE SAME CONTEXT ID IS SHARED INSIDE ONE RUN (round 12, F-3, lab fact CID1 of p96-lab2: an automation or script run and the script it calls share ONE context id): a house automation (or script) that itself
+# calls ECCO's start script and also presses the dongle's start button in that same run makes a press that carries the script's id while the helper holds it, and that press looks like ECCO's own; so would a start script that
+# were changed to press through another service. This is unusual and it is a STATED RESIDUAL: pinned in the residual suite (a press that carries the run's own id is taken for ECCO's), named in SAFETY.md and the contract, and not
+# closed here. A press made by another run, by a person (his user id is refused anyway) or by anything outside that one run carries another id. A press made after the schedule was switched off is never taken for ECCO's.
+# (5) ONE BOOKING, ONE RUN (above) needs the guard to see the lease flag read off, or a press of the start button that is later than ECCO's own STARTED mark (round 13, RSF8-1): a run of ECCO's that ends and another run that begins through a route Home Assistant does not see (case (1)), both while the flag cannot be read
+# (a link drop or a restart: it reads unavailable and then on), look like one run to the guard and are not told apart.
+# WHEN IT ENDS A RUN (it acts only on a POSITIVE reading, judged now, and each reason only on its own triggers: the permission on a change of the permission, a hold on a change to held, the readiness on a
+# change of the readiness, all of them also when the lease starts; the price and the end time on the minute tick, the price only at a half-hour, when the lease starts and at a mark made at a tick (P96SF-4). A standing violation is
+# therefore never acted on at a restart or a reload):
+#   PERMISSION  sensor.ecco_auto_permission_free_power reads OFF, SUSPENDED or INVALID (the owner's Off, a restart's suspension, an unreadable permission). EXPIRED and USED_UP do NOT end a run: the run is judged by its
+#               start time, and End and restore never depend on the permission (a permission that runs out at midnight must not cut a restore).
+#   HOLD        sensor.ecco_plan_export_hold reads held (a Hold battery, Skip tonight or Prepare for power cut).
+#   SETTING     sensor.ecco_auto_ready_free_power reads PROFILE_NOT_VALID or SUPPLY_CEILING_NOT_SET (the saved profile is no longer valid, or the grid import ceiling is 0 or unreadable): the two
+#               settings the schedule gate cannot enforce between its minute checks (open blocker B5, see below). THIS IS A ROUTINE SOFT REASON OF THE HOME ASSISTANT GUARD, NOT AN EMERGENCY STOP (round 9, decision D-11 f): the dongle
+#               holds its own import ceiling (11,000 W, or the lower supply limit stored on the dongle in amps) and never reads the Home Assistant ceiling value, so if that value is lost the dongle's own import ceiling guard keeps
+#               working; a ceiling that the owner sets LOWER than the dongle's in Home Assistant is enforced only by the Home Assistant import guard, which is soft. Other readiness words (a dongle that is briefly offline, the 5 second profile-match flicker,
+#               the phone path) do not end a run: they would flap, and an offline dongle cannot be pressed anyway.
+#   PRICE       a run booked on a free PRICE (not the owner's TEST period), at a half-hour boundary or when the lease starts: some half-hour of the rest of the run has a published price above 0 p, or no published
+#               price at all (a missing, unreadable or incomplete list is NOT free; a list that stops before the booked end is not free either).
+#   MISMATCH    the end time the dongle publishes for the lease is not within 3 minutes of the booked end.
+# Nothing here ends a run at a Home Assistant restart, a template reload or a reconnect: every trigger is a change FROM a reading (not from unknown or unavailable), and the stop-pending flag is cleared at every
+# Home Assistant start and when the lease ends.
+#
+# A STOP STAYS PENDING UNTIL IT IS DONE (review finding FPD-1, item M11). When a reason is found the guard sets input_boolean.ecco_auto_guard_stop_pending_free_power and stores the reason. It then presses as soon
+# as the lease is VERIFIED RUNNING. When it is not (the operation flag is still on because the firmware sets active before it clears the flag, the dongle link is briefly unavailable, the status is not the
+# verified one), the stop stays pending and the minute tick tries again, with no waiting period in between, until it presses once, somebody else pressed End, the lease ends, or Home Assistant restarts. A reason
+# that went away (the hold was cleared, the owner switched the permission on again) does NOT cancel a stop that was decided: the run ends. If a stop is still pending after 5 minutes the owner gets a notice.
+# The text written for the owner says ENDING while it waits and until the settings are put back.
+#
+# THIS PRESS IS THE OPERATOR'S END (see ecco_lease_guard_free_power_time.yaml: in the firmware the Free Power End is also the operator's explicit retry of a restore). So the guard presses ONLY for a VERIFIED RUNNING lease,
+# with the same verdict as the two Free Power guards (no start or restore in progress; the dongle's status starts ACTIVE - VERIFIED OK; an end time in the future; the End button not pressed since this run became
+# STARTED: an End tapped earlier, in the seconds of the start or for an earlier run, does not count for this guard's own decision, review finding FPD-11; the dongle itself ignores an End only until it has stored its snapshot,
+# and keeps one tapped later in the start and carries it out right after the activation, firmware fact C5-EARLY), and at most once per lease. When any of it is not true
+# it presses nothing, keeps the stop pending and says why.
+#
+# B5, THE CHECKS AT THE PRESS (review of 25 Dec 2026; CLOSED OFFLINE in round 3, NOT INSTALLED). The schedule gate looks every minute (and 30 s after a gate sensor changes). The Free Power start script
+# (ecco_free_power_schedule.yaml, a commissioned and installed file: installing the changed one is a separate owner decision) now also reads sensor.ecco_auto_origin_free_power immediately before EACH press of an
+# AUTOMATIC booking and presses only while it reads AUTO, so a reason that appears in the last seconds BEFORE a start now stops the start before the press (test_ecco_auto_press_check.py). A reason that appears
+# AFTER the press (a hold set 2 seconds into the transaction) can only be answered by this guard, which then ENDS the run (permission, hold, setting, price, mismatch above) from the identity written at the press.
+#
+# DEPLOY. Two files together: ecco_free_power_schedule.yaml (round 11: the start script writes its press identity into a new helper right before each press; without the changed start script no press is positively identified and every
+# automatic run is left alone, the safe direction) and /config/packages/ecco_lease_guard_auto.yaml, configuration check, FULL restart (new helpers). Reads ecco_auto_permission.yaml, ecco_auto_sessions.yaml, the plan hold and the price
+# list; without any of them it stays inert (it never acts on a missing reading).
+
+input_boolean:
+  ecco_auto_guard_stop_pending_free_power:
+    name: ECCO Auto Guard Stop Pending Free Power
+    icon: mdi:timer-sand
+
+input_text:
+  ecco_auto_guard_stop_reason_free_power:
+    name: ECCO Auto Guard Stop Reason Free Power
+    max: 255
+
+automation:
+  - id: ecco_lease_guard_auto_free_power
+    alias: "ECCO - Lease guard: end an AUTOMATIC Free Power run when the permission goes, a hold is set, a setting is lost, the price is no longer free or the lease does not match the booking"
+    description: >-
+      Presses END FREE POWER - RESTORE NOW (nothing else, ever) for a verified running AUTOMATIC lease when the standing permission is off or suspended, a hold is set, a setting the run depends on is lost, the price is
+      no longer free (or unreadable) at a half-hour, or the lease's end time does not match the booking. The stop stays pending until it is done. Acts only on a change from a reading. It starts, arms and writes
+      nothing but its own result text, its pending flag and the STARTED mark of the booking.
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: sensor.ecco_auto_permission_free_power
+        id: permission
+        not_from:
+          - unknown
+          - unavailable
+      - trigger: state
+        entity_id: sensor.ecco_plan_export_hold
+        to: "held"
+        id: hold
+        not_from:
+          - unknown
+          - unavailable
+      - trigger: state
+        entity_id: sensor.ecco_auto_ready_free_power
+        id: ready
+        not_from:
+          - unknown
+          - unavailable
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_free_power_active
+        to: "on"
+        id: lease
+      - trigger: time_pattern
+        id: tick
+        minutes: "/1"
+    conditions:
+      # a run may be going on while the lease flag cannot be read (a link blip): only a flag that reads OFF means there is nothing to end
+      - condition: template
+        value_template: "{{ not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}"
+      # a change FROM a reading for the state triggers (the minute tick has no earlier state to test). ONE exception (review findings FPD-9 and FPD-14): the lease that first reads on from unknown or unavailable (a
+      # short link drop, or a restart, during the start) while the booking says STARTING. Whether that start was the arranger's own is decided below (the press was the start script's own); a lease that comes on from
+      # unavailable while the booking says anything else (a restart, a reconnect, a run already marked STARTED) is still never acted on.
+      - condition: template
+        value_template: >-
+          {{ trigger.id in ['tick'] or (trigger.from_state is not none and trigger.from_state.state not in ['unknown', 'unavailable'])
+             or (trigger.id == 'lease' and states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')) }}
+    actions:
+      - variables:
+          b: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          nowt: "{{ as_timestamp(now()) }}"
+          b_ok: "{{ b | length == 7 }}"
+          b_status: "{{ b[0] if b | length == 7 else '' }}"
+          b_start: "{{ b[2] | int(0) if b | length == 7 else 0 }}"
+          b_end: "{{ b[3] | int(0) if b | length == 7 else 0 }}"
+          b_source: "{{ b[6] if b | length == 7 else '' }}"
+          o: "{{ states('input_text.ecco_auto_origin_free_power').split(';') }}"
+          o_auto: "{{ o | length == 6 and o[0] == 'AUTO' and (o[2] | int(0)) == b_start }}"
+          in_window: "{{ b_start > 0 and b_end > b_start and nowt >= b_start - 120 and nowt <= b_end + 300 }}"
+          # who pressed the start button: the start script's own press (review finding FPD-13). The owner's Charge Battery path is refused while the start script runs, but he CAN press the dongle's own start
+          # button then (round 5, FPD-20): a press that is not later than the moment the script last finished (or any press while it runs) is taken to be the script's, provided it was made in the window the
+          # script presses in for this booking (from a minute before the booked start to about 17 minutes after it: a restart rewrites the script's last change, and a press from another hour must not pass
+          # for it) and NOT after the armed helper turned off (the script presses only while the schedule is armed); a lease while the origin record says OWNER is never taken for the arranger's.
+          o_owner: "{{ states('input_text.ecco_auto_origin_free_power').startswith('OWNER;') }}"
+          press_ts: "{{ as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) }}"
+          press_unread: "{{ states('button.ecco_clock_dongle_start_free_power_charge_now') in ['unknown', 'unavailable'] }}"
+          # D-11 (c), round 9: WHO made the press. A press made by a person (a dashboard call, a phone, the owner starting the start script himself: the nested press inherits his user id) carries his user id in the
+          # context of the button's state change; a press made by an automation, or by a script an automation calls, carries none (proven on the isolated Home Assistant 2026.12.2 only; the live proof needs one
+          # real press on a supervised day). A press that carries a user id is NEVER ECCO's: it can only make the guard leave a run alone. Absence of a user id proves nothing (a restart or an attribute rewrite
+          # of the button wipes the context), so it is never used as proof, and a context that cannot be read counts as unproven, not as a person.
+          press_ctx_ok: >-
+            {%- set bs0 = states['button.ecco_clock_dongle_start_free_power_charge_now'] -%}
+            {{ bs0 is not none and bs0.context is defined and bs0.context is not none and bs0.context.user_id is defined }}
+          press_by_person: >-
+            {%- set bs0 = states['button.ecco_clock_dongle_start_free_power_charge_now'] -%}
+            {{ press_ctx_ok and bs0.context.user_id is not none }}
+          # E-2 (round 11, decision of 27 Dec 2026): POSITIVE identification of the press. The start script writes the context id of its own run into input_text.ecco_free_power_start_press_context right before each
+          # press; a press made by that run carries the same context id (lab lane p96-lab2, isolated Home Assistant 2026.12.2: 24 of 24 own presses matched, 26 of 26 foreign presses did not). The stored context
+          # of the button is read here (it is lost at a restart and at a rewrite of the button's attributes after 5 seconds, so this reading can only ever say no more often, never yes wrongly). The helper
+          # must be readable and not empty. Absence of a user id is NOT proof (E-1); this match is.
+          press_id_match: >-
+            {%- set bs0 = states['button.ecco_clock_dongle_start_free_power_charge_now'] -%}
+            {%- set hid = states('input_text.ecco_free_power_start_press_context') -%}
+            {{ press_ctx_ok and bs0.context.id is defined and hid not in ['', 'unknown', 'unavailable'] and (bs0.context.id | string) == hid }}
+          # D-11 (a) and (b), round 9: two more readings that belong to the proof of a press. The lease flag must have turned on AT or just AFTER the press and not before it (a lease that was already on when the
+          # script pressed was not started by that press: the dongle refuses a press while Free Power is active). And the script's OWN result for this booking (written since a minute before the booked start):
+          # fp_rec_pressed = its words say it pressed and the dongle did not refuse (a start under way, STARTED OK or a transaction that began; round 11, E-3: not an outcome it could not confirm); fp_rec_no_start = its words
+          # say that ITS OWN press did not start this run (RSF5-1, round 10): the dongle's gate refused the press and nothing was written, or the script was waiting, or it pressed nothing, or its press never reached
+          # the dongle, or Free Power was found active at the end without the script having confirmed that it started it. With such a result the guard cannot prove that a run that is going on was started by the script's own press (it is somebody else's press, or a late start of the script's own press that the script could not confirm).
+          # The restart recovery's own text (UNCONFIRMED ... this schedule did not confirm) is NOT among these words: the script was killed by the restart and says nothing about its press (FPD-23 stays).
+          lease_ts: >-
+            {%- set ls0 = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
+            {{ as_timestamp(ls0.last_changed, 0) if (ls0 is not none and ls0.state == 'on') else 0 }}
+          lease_after_press: "{{ lease_ts > 0 and press_ts > 0 and lease_ts >= press_ts - 1 }}"
+          fp_rec: "{{ states('input_text.ecco_free_power_schedule_last_result') }}"
+          fp_rec_ts: >-
+            {%- set fr = states.input_text.ecco_free_power_schedule_last_result -%}
+            {{ as_timestamp(fr.last_changed, 0) if fr is not none else 0 }}
+          fp_rec_fresh: "{{ b_start > 0 and fp_rec_ts >= b_start - 60 }}"
+          fp_rec_pressed: >-
+            {{ fp_rec_fresh and (fp_rec.startswith('STARTED OK')
+               or (fp_rec.startswith('STARTING - ') and not ('waiting:' in fp_rec or 'refused' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec))
+               or (fp_rec.startswith('FAILED TO START - ') and 'start transaction began' in fp_rec)) }}
+          fp_rec_no_start: "{{ fp_rec_fresh and ('nothing written' in fp_rec or 'waiting:' in fp_rec or 'nothing pressed' in fp_rec or 'never reached' in fp_rec or 'this run did not confirm that it started it' in fp_rec or 'no answer from the dongle' in fp_rec or 'outcome unconfirmed' in fp_rec) }}"
+          script_on: "{{ is_state('script.ecco_free_power_start_scheduled', 'on') }}"
+          script_off_ts: >-
+            {%- set sc = states.script.ecco_free_power_start_scheduled -%}
+            {{ as_timestamp(sc.last_changed, 0) if (sc is not none and sc.state != 'on') else 0 }}
+          # FPD-20: the script presses only while the schedule is armed, so a press made after the armed helper turned off (the helper reads off, and went off before this press) is not the script's
+          armed_off_ts: >-
+            {%- set ar = states.input_boolean.ecco_free_power_schedule_armed -%}
+            {{ as_timestamp(ar.last_changed, 0) if (ar is not none and ar.state == 'off') else 0 }}
+          press_after_off: "{{ armed_off_ts > 0 and press_ts > armed_off_ts + 1 }}"
+          press_ours: "{{ b_start > 0 and press_ts >= b_start - 60 and press_ts <= b_start + 1000 and (script_on or press_ts <= script_off_ts + 1) and not o_owner and not press_after_off }}"
+          # A start that a restart interrupted (the restart note names this very booking). It only decides what is judged at a mark (skip_judge below); it never marks a run: a start button whose time cannot
+          # be read is NO proof of who pressed it (decision D-10 of 26 Dec, RSF3-1: press_unread_ours is gone)
+          restart_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'RESTART;' ~ b_start }}"
+          # P96SF-1 and P96SF-2 (round 6): a lease that the guard saw start in this booking with a READABLE start-button time that was not the script's (an owner's own run after an automatic start that failed
+          # inside its transaction) is REMEMBERED for this booking (the note FOREIGN;<start>, kept across a restart and a link drop). Round 7 (SF2-R1): the same note is written when the press is MADE (the automation
+          # ecco_lease_guard_auto_press_foreign), so a run whose lease is first read after a link drop, with the start button still unavailable, is never taken for the script's. The guard's text helper holds one note at a
+          # time, so while this note stands restart_seen (above) is false; the marks below also test foreign_seen themselves, for a start-button time that is readable again after a restart.
+          foreign_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'FOREIGN;' ~ b_start }}"
+          # RSF7-1 and RSF7-2 (round 12, decision F-1): ONE BOOKING, ONE RUN. The note ENDED;<booked start> is written by ecco_lease_guard_auto_clear_pending when the lease flag reads OFF while the booking says STARTED
+          # (a normal end, a stop that does not restore, the dead-man switch, the independent F4 stop, a link drop) and at a Home Assistant start when the lease flag then reads off (the run ended while Home Assistant was
+          # down: no off change is ever seen). From then on NO later lease belongs to this booking, whoever starts it, with or without a user id: a STARTED booking with that note (or with the FOREIGN note, which a
+          # press made while the lease reads off writes, see ecco_lease_guard_auto_press_foreign) is over, and the guard presses End for nothing in it.
+          ended_seen: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') == 'ENDED;' ~ b_start }}"
+          # RSF8-1 (round 13): ONE BOOKING, ONE RUN, also where no note could be written. ECCO's run ended and a new press came while Home Assistant was starting (the button's state change was seen by Home Assistant,
+          # the automations were not attached yet), so the lease flag already reads on at their start and neither the ENDED note nor the FOREIGN note exists. The booking record's own last change is the moment ECCO's run was
+          # marked STARTED (it is written once, to STARTED, by this guard; a Home Assistant start makes it later, never earlier); ECCO's own press always comes BEFORE that mark. A press of the start button that is later than
+          # that mark (plus one second) AND a lease flag that turned on at or after that press (a run that began with it) is therefore a later run, not the one that was marked: the booking is over. A refused second press during
+          # ECCO's own run comes AFTER the lease flag turned on (more than a second later), so it is not hit. Only stricter: the guard ends fewer runs, never more. STATED COST: a refused second press followed by a short link
+          # drop in which the lease flag reads unavailable and then on again (its last change is then later than the press) looks like a later run: ECCO then leaves its own run alone and tells the owner.
+          booking_ts: >-
+            {%- set bkr = states.input_text.ecco_auto_booking_free_power -%}
+            {{ as_timestamp(bkr.last_changed, 0) if bkr is not none else 0 }}
+          later_run: "{{ b_status == 'STARTED' and booking_ts > 0 and press_ts > booking_ts + 1 and lease_ts > 0 and lease_ts >= press_ts - 1 }}"
+          run_over: "{{ b_status == 'STARTED' and (ended_seen or foreign_seen or later_run) }}"
+          boot_ts: >-
+            {%- set bp = states.sensor.ecco_auto_boot_probe -%}
+            {{ as_timestamp(bp.last_changed, 0) if bp is not none else 0 }}
+          # RSF3-2 (decision D-10): a BOOKED booking is a run of the arranger's that the press mark never saw (Home Assistant was restarting, or the link was down, at the press). Its start has come (2 minutes before to
+          # 15 minutes after) and the origin record says the arranger booked it, but that is NOT proof that this lease is ECCO's: an owner's own press 100 seconds before the booked start looks the same. It is marked only when
+          # the start button's READABLE press time proves the script's own press (press_ours, the same proof as for a STARTING booking); an unreadable time marks nothing.
+          booked_cand: "{{ b_status == 'BOOKED' and nowt <= b_start + 900 and o_auto }}"
+          # RSF4-1 and RSF4-2 (decisions D-11 a and b, round 9) and D-11 c: what a mark needs beyond the press's time. The evidence sits HERE, in the marks (edge and tick), and NOT in booked_cand, or the
+          # unproven-run notice would be lost. own_press: the press shows the script's own press (press_ours), the context of the press was readable and carries no user id, and the lease flag turned on at or
+          # after the press and not before it (a lease that began before the press was not started by it: the dongle refuses a press while Free Power is active). A STARTING booking also needs the script's own
+          # result not to say that its own press did not start the run (fp_rec_no_start above: refused at the gate with nothing written, waiting, nothing pressed, never reached the dongle, or Free Power found
+          # active without the script's confirmation; RSF5-1, round 10: a press by ANOTHER automation of the house carries no user id, so the script's own result is what tells it from the script's own). A BOOKED booking (the press mark never saw the press) needs more: the press at or after the booked start minus one second
+          # (the script cannot press earlier: an owner who pressed 5, 30 or 50 seconds before the booked start started his own run, the script then finds Free Power active and writes BLOCKED and never presses) AND the
+          # script's own result for this booking saying that it pressed (never BLOCKED, refused, cancelled or empty).
+          own_press: "{{ press_ours and press_ctx_ok and not press_by_person and lease_after_press }}"
+          proof_starting: "{{ b_status == 'STARTING' and own_press and not fp_rec_no_start }}"
+          proof_booked: "{{ booked_cand and own_press and press_id_match and press_ts >= b_start - 1 and fp_rec_pressed }}"
+          mark_now: "{{ trigger.id == 'lease' and in_window and not foreign_seen and (proof_booked or proof_starting) }}"
+          # FPD-22 (round 5): the mark is tried AGAIN at every minute tick while the booking says STARTING and the lease reads on (a start button that could not be read at the lease edge). Only a READABLE press time
+          # that proves the script's own press marks (decision D-10, RSF3-1: an unreadable time marks nothing, at the edge or at a tick, whatever the restart note says). A mark made at a tick judges the standing
+          # reasons as the lease edge does (late_mark).
+          lease_on_now: "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') }}"
+          # SF2-R5: the press TIME ITSELF shows that the press was not the script's: made after the start script finished, after the armed helper turned off, or later than the script presses. The origin record
+          # alone (o_owner) is not such evidence: while only it blocks the mark the run stays unmarked and the minute tick looks again.
+          press_not_script: "{{ (not script_on and press_ts > script_off_ts + 1) or press_after_off or press_ts > b_start + 1000 }}"
+          # P96SF-1/2: the lease reads on, the booking says STARTING and the start button's time is READABLE and was made in this booking's window, but its time shows that it is not the start script's: remember it (written below, once)
+          # D-11 c: a press that carries a user id is a person's press (also a person who started the start script himself): noted for a STARTING booking and for a BOOKED booking the arranger made
+          foreign_now: "{{ b_start > 0 and lease_on_now and in_window and not press_unread and press_ts >= b_start - 60 and not foreign_seen and ((b_status == 'STARTING' and (press_not_script or press_by_person)) or (booked_cand and press_by_person)) }}"
+          mark_late: "{{ lease_on_now and in_window and not foreign_seen and trigger.id == 'tick' and (proof_booked or proof_starting) }}"
+          late_mark: "{{ mark_late and trigger.id == 'tick' }}"
+          mark_any: "{{ mark_now or mark_late }}"
+          # a start that a Home Assistant restart interrupted (the press was made before this run of Home Assistant began, or the start automation below left its RESTART note for this booking while the mark said
+          # STARTING): marked, but only the owner's explicit Off is judged at this moment (FPD-14)
+          skip_judge: "{{ mark_any and b_status == 'STARTING' and (press_ts <= boot_ts or restart_seen) }}"
+      # THE REJECTED-LEASE NOTE (review findings P96SF-1 and P96SF-2, round 6): the guard ends a run only when it can PROVE it started it. A lease that comes on while the booking says STARTING and whose
+      # readable start-button time is not the script's is somebody else's run (an owner's own start after an automatic start that failed inside its transaction). It is written down for this booking, in
+      # the guard's own text helper, and kept across a Home Assistant restart and a lease that ends (ecco_lease_guard_auto_clear_pending): from then on nothing in this booking is marked, whatever the
+      # start button reads later (a restart or a link drop can make its time unreadable, and an unreadable time is no proof). It is not a command: it only stops the guard from taking that run for its own.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ foreign_now }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+                data:
+                  value: "{{ 'FOREIGN;' ~ b_start }}"
+      # RSF8-1 (round 13): a STARTED booking that is over because a press came after ECCO's own run was marked (later_run above) gets the same note, at every trigger of this automation (the minute tick is the backstop; the
+      # clearing automation writes it at a Home Assistant start). The answer to Off reads this note (the permission package never mentions the start button), and it keeps the verdict of this booking stable.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ later_run and not ended_seen and not foreign_seen }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+                data:
+                  value: "{{ 'FOREIGN;' ~ b_start }}"
+      # THE STARTED MARK: written here (one writer, in order, before any reason is judged) when a lease turns on inside the window of a booking the arranger made: a STARTING booking (its start was pressed,
+      # see the press mark below: the origin record is no longer needed) or a BOOKED one whose origin record still says the arranger booked it AND whose readable press time proves the script's own press (RSF3-2).
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ mark_any }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_booking_free_power
+                data:
+                  value: "{{ 'STARTED;' ~ (b[1:] | join(';')) }}"
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_unproven
+      # A RUN THE GUARD CANNOT PROVE IS ECCO'S IS LEFT ALONE, BUT NEVER SILENTLY (review findings P96SF-1 and P96SF-2, round 6; the words follow the case, SF2-R4, round 7): the lease reads on, the booking still says STARTING and the guard has
+      # not marked it. One minute after the lease flag came on (one minute tick in the window of the second minute: once per lease) the owner gets a plain notice and decides. With the note FOREIGN standing the notice says that
+      # ECCO leaves the run alone; without it, that ECCO cannot prove yet that it started the run, that it looks again every minute and ends it only if it can then prove it and a reason to stop exists. The notice is dismissed
+      # when the guard marks the run later (a start button that could be read only after the link was back) and when the lease ends. It presses nothing and writes nothing.
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: >-
+                  {%- set ls = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
+                  {%- set bk = states['input_text.ecco_auto_booking_free_power'] -%}
+                  {%- set ref = [(as_timestamp(ls.last_changed, nowt) if ls is not none else nowt), (as_timestamp(bk.last_changed, 0) if bk is not none else 0)] | max -%}
+                  {%- set age = nowt - ref -%}
+                  {{ trigger.id == 'tick' and lease_on_now and in_window and (b_status == 'STARTING' or booked_cand or (b_status == 'BOOKED' and foreign_seen) or run_over) and not mark_any and age >= 60 and age < 120 }}
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: ecco_lease_guard_auto_unproven
+                  title: >-
+                    {{ 'ECCO: a Free Power run is going on that ECCO leaves alone' if (foreign_seen or foreign_now or run_over) else 'ECCO: a Free Power run is going on that ECCO cannot prove yet that it started' }}
+                  message: >-
+                    {%- if foreign_seen or foreign_now -%}
+                    A Free Power run is going on that was started with a press of the start button that was not ECCO's own start script's (for example your own start after ECCO's automatic start failed). ECCO leaves this run alone:
+                    it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it; its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
+                    If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
+                    {%- elif run_over -%}
+                    A Free Power run is going on after ECCO's own run for this booking had already ended (the dongle's lease flag had read off): one booking is one run, and this is not a run that ECCO started. ECCO leaves this run alone:
+                    it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard keep protecting this run, whoever started it; its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
+                    If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
+                    {%- else -%}
+                    A Free Power run is going on and ECCO cannot prove yet that it started it. ECCO looks again every minute and presses END FREE POWER - RESTORE NOW for it only if it can then prove that the run is its own and a
+                    reason to stop exists (the permission is off or suspended, a hold is set, a setting the run needs is lost, the price is no longer free or the end time does not match). This happens, for example, when the start
+                    button's time cannot be read just now (after a restart or a lost link). The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it, and its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
+                    If you want this run ended now, use END FREE POWER - RESTORE NOW yourself.
+                    {%- endif -%}
+      - variables:
+          mine: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTED;') and in_window and not run_over }}"
+      - condition: template
+        value_template: "{{ mine }}"
+      - variables:
+          perm: "{{ states('sensor.ecco_auto_permission_free_power') }}"
+          ready: "{{ states('sensor.ecco_auto_ready_free_power') }}"
+          ea: "{{ states('sensor.ecco_clock_dongle_free_power_ends_at') }}"
+          ea_ts: "{{ as_timestamp(ea, 0) }}"
+          # P96SF-4 (round 6): a mark made at the minute tick (late_mark) judges the price at once, like the lease edge: a run marked late must not run on a price that is not free until the next half-hour
+          half_hour: "{{ now().minute in [0, 30] or trigger.id == 'lease' or late_mark }}"
+          rates: "{{ state_attr('sensor.ecco_import_rates_ahead', 'published') }}"
+          price_bad: >-
+            {%- if b_source != 'PRICE' or not half_hour -%}{{ false }}
+            {%- elif not (rates is iterable and rates is not string and rates is not mapping) -%}{{ true }}
+            {%- else -%}
+              {%- set ns = namespace(covered=nowt, bad=false) -%}
+              {%- for r in rates -%}
+                {%- if r is mapping and (r.get('e') | float(0)) > ns.covered and (r.get('s') | float(0)) < b_end -%}
+                  {%- if (r.get('s') | float(0)) > ns.covered -%}{%- set ns.bad = true -%}{%- endif -%}
+                  {%- if not ((r.get('p') | float(none)) is not none and (r.get('p') | float(none)) <= 0) -%}{%- set ns.bad = true -%}{%- endif -%}
+                  {%- set ns.covered = r.get('e') | float(0) -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {{ ns.bad or ns.covered < b_end }}
+            {%- endif -%}
+          # An End press counts only if it was made AFTER this run became STARTED (review finding FPD-11): an End tapped in the seconds of the start, before the lease existed, does not count for this guard (the dongle ignores it until its snapshot is stored and keeps it after that), and an End
+          # pressed for an earlier run is not this run's. The moment is the booking record's own last change (it is written once, to STARTED, by this automation); whole seconds are compared (the button's time is shown in seconds).
+          pressed_already: >-
+            {%- set pr = as_timestamp(states('button.ecco_clock_dongle_end_free_power_restore_now'), none) -%}
+            {%- set bk = states.input_text.ecco_auto_booking_free_power -%}
+            {%- set st = as_timestamp(bk.last_changed, none) if bk is not none else none -%}
+            {{ pr is not none and st is not none and (pr | int(0)) >= (st | int(0)) }}
+          pend_on: "{{ is_state('input_boolean.ecco_auto_guard_stop_pending_free_power', 'on') }}"
+          pend_text: "{{ states('input_text.ecco_auto_guard_stop_reason_free_power') }}"
+          pend_since: >-
+            {%- set o2 = states.input_boolean.ecco_auto_guard_stop_pending_free_power -%}
+            {{ as_timestamp(o2.last_changed, nowt) if o2 is not none else nowt }}
+          new_reason: >-
+            {%- if (trigger.id in ['permission', 'lease'] or late_mark) and (perm == 'OFF' or (not skip_judge and perm in ['SUSPENDED', 'INVALID'])) -%}the standing permission was switched off or suspended
+            {%- elif skip_judge -%}
+            {%- elif (trigger.id in ['hold', 'lease'] or late_mark) and is_state('sensor.ecco_plan_export_hold', 'held') -%}a Hold battery, Skip tonight or Prepare for power cut was set
+            {%- elif (trigger.id in ['ready', 'lease'] or late_mark) and ready in ['PROFILE_NOT_VALID', 'SUPPLY_CEILING_NOT_SET'] -%}a setting the run needs is lost (the saved profile is not valid, or the import ceiling is 0 or unreadable)
+            {%- elif trigger.id in ['tick', 'lease'] and price_bad -%}the price is no longer free for the rest of the run, or cannot be read
+            {%- elif trigger.id in ['tick', 'lease'] and ea_ts > 0 and (ea_ts - b_end) | abs > 180 -%}the lease's end time does not match the booking
+            {%- endif -%}
+          reason: >-
+            {%- if new_reason | trim != '' -%}{{ new_reason | trim }}
+            {%- elif pend_on -%}{{ pend_text if pend_text not in ['', 'unknown', 'unavailable'] else 'a stop was decided earlier' }}
+            {%- endif -%}
+      # somebody (the owner, or this guard earlier) already pressed End & Restore Now for this run: nothing more is ever pressed
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ pressed_already }}"
+            sequence:
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ pend_on }}"
+                    sequence:
+                      - action: input_boolean.turn_off
+                        target:
+                          entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_sessions_result
+                        data:
+                          value: "ENDING - End & Restore Now was already pressed for this run; the guard presses nothing more and the dongle is putting your settings back"
+              - stop: "End was already pressed for this run"
+      - condition: template
+        value_template: "{{ reason | trim != '' }}"
+      # RSF5-1 (round 10): THE START SCRIPT'S OWN RESULT IS READ AGAIN WHEN A STOP IS DECIDED, AND AT EVERY LATER TRY, BEFORE ANY END PRESS. A run can be marked at the lease edge while the script's own result still holds its
+      # first text (the script writes its result a few seconds after a press: a press by ANOTHER automation of the house, which carries no user id, at the very start of the script's first attempt, with a dongle that
+      # reports the run before the script has written what it found). If the result now says that the script's own press did not start the run (the same words as fp_rec_no_start, read NOW and not as they were
+      # when this run of the automation began), the guard presses nothing: it clears the pending stop, says in its own result text that it leaves the run alone, tells the owner once (the notice of a run that ECCO leaves alone)
+      # and stops. It never presses End for a run whose start script says that its own press did not start it. Nothing of the dongle's own protections is touched.
+      - variables:
+          rec_now: "{{ states('input_text.ecco_free_power_schedule_last_result') }}"
+          rec_now_ts: >-
+            {%- set fn = states.input_text.ecco_free_power_schedule_last_result -%}
+            {{ as_timestamp(fn.last_changed, 0) if fn is not none else 0 }}
+          rec_now_no_start: "{{ b_start > 0 and rec_now_ts >= b_start - 60 and ('nothing written' in rec_now or 'waiting:' in rec_now or 'nothing pressed' in rec_now or 'never reached' in rec_now or 'this run did not confirm that it started it' in rec_now or 'no answer from the dongle' in rec_now or 'outcome unconfirmed' in rec_now) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ rec_now_no_start }}"
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_declined
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_stuck
+              - choose:
+                  - conditions:
+                      - condition: template
+                        value_template: "{{ not states('input_text.ecco_auto_sessions_result').startswith('LEFT ALONE') }}"
+                    sequence:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_sessions_result
+                        data:
+                          value: "{{ ('LEFT ALONE - the result of the start script does not confirm that its press started this run, so ECCO presses nothing for it. To end it use END FREE POWER - RESTORE NOW. It would have been stopped because ' ~ (reason | trim))[:250] }}"
+                      - action: persistent_notification.create
+                        data:
+                          notification_id: ecco_lease_guard_auto_unproven
+                          title: "ECCO: a Free Power run is going on that ECCO leaves alone"
+                          message: >-
+                            A Free Power run is going on that ECCO had marked as its own, but the start script's own result for this booking now says that its press did not start the run or that it did not confirm that it started it
+                            (for example another automation of your house pressed the start button). ECCO leaves this run alone: it will not press END FREE POWER - RESTORE NOW for it, whatever you change (the permission, a hold or a setting).
+                            The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard still protect this run, whoever started it. Its timer ends it at its end time (the dongle can hold that restore back, or block it when its own checks say so).
+                            If this run should be ended now, use END FREE POWER - RESTORE NOW yourself.
+              - stop: "the start script's own result does not confirm that its press started this run: nothing is pressed"
+      # the stop is decided: it stays pending until it is done
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ not pend_on }}"
+            sequence:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+                data:
+                  value: "{{ (reason | trim)[:250] }}"
+      # THE VERDICT: the same text as in the two Free Power guards. "" = a lease verified running normally, in which END has not been pressed yet.
+      - variables:
+          verdict: >-
+            {%- set st = states('sensor.ecco_clock_dongle_free_power_status') -%}
+            {%- set op = states('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress') -%}
+            {%- set bt = states('button.ecco_clock_dongle_end_free_power_restore_now') -%}
+            {%- set pr = as_timestamp(bt, none) -%}
+            {%- if not is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'on') -%}the lease flag cannot be read just now (it reads {{ states('binary_sensor.ecco_clock_dongle_free_power_active') }})
+            {%- elif op != 'off' -%}a start or restore is in progress, or it cannot be read (the operation flag reads {{ op }})
+            {%- elif not st.startswith('ACTIVE - VERIFIED OK') -%}the dongle's status is not the verified running one (it reads: {{ st[:100] }})
+            {%- elif ea_ts <= nowt -%}the lease's end time is not a time in the future (the ends-at sensor reads: {{ ea[:40] }})
+            {%- elif bt != 'unknown' and pr is none -%}the End button's last press cannot be read (it reads: {{ bt[:40] }})
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ verdict | trim == '' }}"
+            sequence:
+              - action: button.press
+                target:
+                  entity_id: button.ecco_clock_dongle_end_free_power_restore_now
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: "{{ ('ENDED by the lease guard - ' ~ (reason | trim) ~ '; End & Restore Now pressed once, your settings are being put back (not confirmed yet)')[:250] }}"
+              - action: persistent_notification.create
+                data:
+                  notification_id: ecco_lease_guard_auto_ended
+                  title: "ECCO: an automatic Free Power run was ended by the lease guard"
+                  message: >-
+                    The lease guard pressed END FREE POWER - RESTORE NOW for an automatic Free Power run because {{ reason | trim }}. It pressed once, only for a lease it had verified running normally. The dongle now restores
+                    the settings it saved before the run; check the Charge Battery status on the card. The guard only presses the End button: it starts and writes nothing else, and it is soft (it runs in Home Assistant).
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_declined
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: ecco_lease_guard_auto_stuck
+        default:
+          # first time only: say what is happening (the same text is not written again every minute)
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ not pend_on }}"
+                sequence:
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.ecco_auto_sessions_result
+                    data:
+                      value: "{{ ('ENDING - the guard must end this automatic run (' ~ (reason | trim) ~ ') but cannot press yet: ' ~ (verdict | trim) ~ '. It tries again every minute.')[:250] }}"
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_lease_guard_auto_declined
+                      title: "ECCO: the lease guard has to end an automatic Free Power run but cannot press End yet"
+                      message: >-
+                        The lease guard's condition holds ({{ reason | trim }}) but it pressed nothing yet: {{ verdict | trim }}. END FREE POWER - RESTORE NOW is the operator's End, so the guard presses it only for a lease it has
+                        verified running normally, once. The stop stays pending and the guard tries again every minute. Look at the Charge Battery status on the card.
+          # still pending after 5 minutes (one tick in the window of the sixth minute): tell the owner
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ pend_on and (nowt - pend_since) >= 300 and (nowt - pend_since) < 360 }}"
+                sequence:
+                  - action: persistent_notification.create
+                    data:
+                      notification_id: ecco_lease_guard_auto_stuck
+                      title: "ECCO: an automatic Free Power run could NOT be ended for 5 minutes"
+                      message: >-
+                        The lease guard decided 5 minutes ago to end an automatic Free Power run ({{ reason | trim }}) and still cannot press End: {{ verdict | trim }}. The dongle's own timer, its dead-man switch (a safety stop that works by itself when contact is lost) and its import ceiling guard
+                        are unchanged and act on their own causes; its timer ends the run at its end time (the dongle can hold that restore back, or block it when its own checks say so). Look at the Charge Battery status on the card and use END FREE POWER - RESTORE NOW yourself if you want it ended now.
+
+  # THE REJECTED PRESS, WRITTEN AT THE PRESS (review finding SF2-R1, round 7; rebuilt in round 11, decision E-2). The guard ends a run only when it can PROVE it started it, and since round 11 the proof is the
+  # POSITIVE identification of the press: a press of the dongle's start button that is not positively the start script's own (its context id is not the id the script wrote into its helper right before pressing, or it
+  # carries a user id) is written down AT ONCE as the note FOREIGN;<booked start> in the guard's own text helper, while an automatic booking says BOOKED or STARTING and the press is inside its window (from a minute
+  # before the booked start): the owner's own start (for example after the automatic start failed inside its transaction), another automation's press, a person's press, whether it comes before, during or after the
+  # script's own press, also one that the script's own later press overwrites in the button's state. Only a REAL new press counts. The time of the press and the origin record are no longer the evidence (RSF6-1 and
+  # RSF6-2: the absence of a user id and the script's own words STARTED OK and outcome unconfirmed prove nothing about WHO pressed). A run whose lease is first read only after a short link drop, while the start button
+  # still reads unavailable, is then never taken for the script's, whatever order the buttons and the lease flag come back in. The automation writes that one note and nothing else: it presses nothing and arms nothing,
+  # and a press the start script itself made (its context id matches the helper, no user id) never makes the note.
+  # Round 12 (F-1, RSF7-1 and RSF7-2): a STARTED booking takes the note too, but ONLY while the lease flag reads OFF (ECCO's own run is over: one booking is one run); while the flag reads on, a second press is refused by the
+  # dongle and writes nothing.
+  - id: ecco_lease_guard_auto_press_foreign
+    alias: "ECCO - Lease guard: remember a press of the start button that was not the start script's while a booking says STARTING"
+    description: >-
+      Writes the note FOREIGN;<booked start> into the guard's own text helper when the dongle's start button gets a real new press while an automatic booking says BOOKED or STARTING (or STARTED while the lease flag reads
+      OFF: ECCO's own run is over), inside its window, and the press is not positively the start script's own (its context id is not the id the script wrote into its helper right before pressing, or it carries a user id).
+      Presses nothing, arms nothing, changes nothing else.
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        id: button_time
+        entity_id: button.ecco_clock_dongle_start_free_power_charge_now
+    actions:
+      - variables:
+          fb: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          fb_now: "{{ as_timestamp(now()) }}"
+          fb_start: "{{ fb[2] | int(0) if fb | length == 7 else 0 }}"
+          fb_end: "{{ fb[3] | int(0) if fb | length == 7 else 0 }}"
+          fb_ts: "{{ as_timestamp(trigger.to_state.state, 0) }}"
+          # a REAL new press (lab fact PRESS_DEFINITION of p96-lab2): the state existed before and was not unavailable, the new state is a time (not unavailable or unknown) and the value changed. A restore, a first
+          # add, a gone-and-back of the entity and a rewrite of the attributes are no presses.
+          fb_new: >-
+            {{ trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state not in ['unavailable']
+               and trigger.to_state.state not in ['unavailable', 'unknown'] and trigger.from_state.state != trigger.to_state.state }}
+          fb_fresh: "{{ fb_ts > 0 and (fb_now - fb_ts) <= 30 and (fb_ts - fb_now) <= 5 }}"
+          # RSF7-1 and RSF7-2 (round 12, F-1): a STARTED booking takes the note only while the lease flag reads OFF: ECCO's own run is then over, so a press now starts another run, which is not ECCO's. While the flag
+          # reads on (ECCO's own run is going) a second press is refused by the dongle: it writes nothing and does not disturb the run. An unreadable flag writes nothing either.
+          fb_lease_off: "{{ is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}"
+          # D-11 c (round 9): the user id of the press is read HERE, at the press, because it is lost later (a restart, or a rewrite of the button's attributes, gives the state a fresh context).
+          fb_ctx_ok: "{{ trigger.to_state is not none and trigger.to_state.context is defined and trigger.to_state.context is not none and trigger.to_state.context.user_id is defined }}"
+          fb_person: "{{ fb_ctx_ok and trigger.to_state.context.user_id is not none }}"
+          # E-2 (round 11): ECCO's own press = the context id of this state change equals the context id the start script wrote into its helper right before pressing, and no user id (a person who started the start
+          # script himself gives the same id plus his user id: never ECCO's). Compared HERE, at the press, because the helper is cleared when the script ends and the stored context is lost later (lab facts CID4, CID6).
+          fb_hid: "{{ states('input_text.ecco_free_power_start_press_context') }}"
+          fb_ecco: >-
+            {{ fb_ctx_ok and not fb_person and trigger.to_state.context.id is defined and fb_hid not in ['', 'unknown', 'unavailable'] and (trigger.to_state.context.id | string) == fb_hid }}
+      - condition: template
+        value_template: >-
+          {{ fb | length == 7 and fb_start > 0 and fb_end > fb_start and fb_now >= fb_start - 120 and fb_now <= fb_end + 300
+             and fb_ts >= fb_start - 60 and fb_fresh and fb_new
+             and (fb[0] in ['STARTING', 'BOOKED'] or (fb[0] == 'STARTED' and fb_lease_off)) and not fb_ecco
+             and states('input_text.ecco_auto_guard_stop_reason_free_power') != 'FOREIGN;' ~ fb_start }}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+        data:
+          value: "{{ 'FOREIGN;' ~ fb_start }}"
+
+  # The pending stop never survives its lease or a Home Assistant start: a standing reason is not acted on at a restart.
+  - id: ecco_lease_guard_auto_clear_pending
+    alias: "ECCO - Lease guard: clear a pending stop when the lease ends or Home Assistant starts (and note a restart in the middle of a start)"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: homeassistant
+        event: start
+        id: start
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_free_power_active
+        to: "off"
+        id: lease_off
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ecco_auto_guard_stop_pending_free_power
+      # The reason text is cleared at every Home Assistant start and at the end of every lease flag reading, EXCEPT (1) the restart note below while the booking still says STARTING: after a restart the dongle's
+      # lease flag reads unavailable and then OFF before the interrupted run comes on, and that OFF must not wipe the note; and (2) the rejected-lease note of THIS booking (FOREIGN;<start>, review findings
+      # P96SF-1 and P96SF-2) while the booking still says STARTING, at a Home Assistant start and at the end of a lease alike: an owner's own run that the guard has seen and refused to take for the script's
+      # must stay refused after a restart or a lease that ends, or an unreadable start-button time could make the next lease look like the script's own.
+      # Round 12 (F-1, RSF7-1 and RSF7-2): (3) ONE BOOKING, ONE RUN: when the lease flag turns off, or reads off at a Home Assistant start, while the booking says STARTED, the text becomes ENDED;<booked start> (it replaces whatever
+      # stood there: the pending reason is cleared above anyway); while the booking says STARTED an ENDED or FOREIGN note of THIS booking is kept, at a Home Assistant start too. The note of another booking is wiped.
+      # Round 13 (RSF8-1): at a Home Assistant start while the booking says STARTED and the lease flag reads on, a press of the start button that is later than the booking record's last change (plus one second) with a lease flag that
+      # turned on at or after it (a press that Home Assistant saw before its automations were attached) writes FOREIGN;<booked start>: a later run, not ECCO's (the same reading as later_run in the guard automation).
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+        data:
+          value: >-
+            {%- set bk = states('input_text.ecco_auto_booking_free_power').split(';') -%}
+            {%- set rs = states('input_text.ecco_auto_guard_stop_reason_free_power') -%}
+            {%- set starting = bk | length == 7 and bk[0] == 'STARTING' -%}
+            {%- set held = bk | length == 7 and bk[0] in ['STARTING', 'BOOKED'] -%}
+            {%- set started = bk | length == 7 and bk[0] == 'STARTED' -%}
+            {%- set run_end = trigger.id == 'lease_off' or (trigger.id == 'start' and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off')) -%}
+            {%- set bkr = states.input_text.ecco_auto_booking_free_power -%}
+            {%- set bts = as_timestamp(bkr.last_changed, 0) if bkr is not none else 0 -%}
+            {%- set pts = as_timestamp(states('button.ecco_clock_dongle_start_free_power_charge_now'), 0) -%}
+            {%- set ls0 = states['binary_sensor.ecco_clock_dongle_free_power_active'] -%}
+            {%- set lts = as_timestamp(ls0.last_changed, 0) if (ls0 is not none and ls0.state == 'on') else 0 -%}
+            {%- set later = started and bts > 0 and pts > bts + 1 and lts > 0 and lts >= pts - 1 -%}
+            {%- if started and run_end -%}ENDED;{{ bk[2] | int(0) }}
+            {%- elif started and rs in ['ENDED;' ~ (bk[2] | int(0)), 'FOREIGN;' ~ (bk[2] | int(0))] -%}{{ rs }}
+            {%- elif later -%}FOREIGN;{{ bk[2] | int(0) }}
+            {%- else -%}{{ rs if ((starting and trigger.id == 'lease_off' and rs.startswith('RESTART;')) or (held and rs == 'FOREIGN;' ~ (bk[2] | int(0)))) else '' }}{%- endif -%}
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: ecco_lease_guard_auto_unproven
+      # E-2 (round 11): the press identity of the start script is cleared at a Home Assistant start and when a lease ends while the start script is not running (it is also cleared by the script itself when it ends)
+      - choose:
+          - conditions:
+              - condition: or
+                conditions:
+                  - condition: trigger
+                    id: start
+                  - condition: state
+                    entity_id: script.ecco_free_power_start_scheduled
+                    state: "off"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_free_power_start_press_context
+                data:
+                  value: ""
+      # E-5 (RSF6-5, round 11): the "leaves the run alone" text of the guard is told ONCE per notice, so it must not outlive the notice: persistent notices are dismissed at a Home Assistant start (above) and the text
+      # that says the owner was told is cleared here too, or a run left alone after a restart in the same booking would be left alone silently.
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: start
+              - condition: template
+                value_template: "{{ states('input_text.ecco_auto_sessions_result').startswith('LEFT ALONE') }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: ""
+      # A Home Assistant start while the booking says STARTING leaves a note (the booked start, in the guard's own text helper; the end of the lease clears it): a start that a restart interrupted is judged
+      # only for the owner's explicit Off at the moment it is marked STARTED (review finding FPD-14). The mark itself is NOT touched: the run may be about to exist.
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: start
+              - condition: template
+                value_template: >-
+                  {{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;')
+                     and states('input_text.ecco_auto_guard_stop_reason_free_power') != 'FOREIGN;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0)) }}
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_guard_stop_reason_free_power
+                data:
+                  value: "{{ 'RESTART;' ~ ((states('input_text.ecco_auto_booking_free_power').split(';') + ['', '', ''])[2] | int(0)) }}"
+
+  # THE PRESS MARK (review findings FPD-1-R and FPD-5-R): the run keeps its identity from the moment its start is PRESSED. Writes only the status word of the booking record (BOOKED -> STARTING).
+  # Conditions, all read at the press: the Free Power start script is running (the press is the schedule's own: the owner's Charge Battery path presses the same button and never counts), the schedule is
+  # armed, the booking record says BOOKED with a start that has come (30 seconds before it to 15 minutes after it), the schedule's start is exactly the booked start, and the origin record still says the
+  # arranger booked it (AUTO with the same start; an owner's own booking carries OWNER and is never marked). A button press that is not fresh (a reconnect that brings back an old press time) is ignored.
+  # Round 11 (E-2): the press must also be POSITIVELY identified: a real new press whose context id equals the id the start script wrote into its helper right before pressing, with no user id (for the operation
+  # trigger, the stored context of the button is read instead).
+  - id: ecco_lease_guard_auto_press_mark
+    alias: "ECCO - Lease guard: an automatic booking is marked STARTING at the moment its start is pressed"
+    description: >-
+      Writes BOOKED -> STARTING in the booking record when the Free Power start script presses the start button (or the dongle's operation flag rises) for a booking the arranger made, so that the run keeps
+      its identity whatever happens to the armed helper and the origin record before the lease reads active. Presses nothing, arms nothing.
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: button.ecco_clock_dongle_start_free_power_charge_now
+        id: press
+      - trigger: state
+        entity_id: binary_sensor.ecco_clock_dongle_free_power_operation_in_progress
+        to: "on"
+        id: operation
+    conditions:
+      - condition: state
+        entity_id: script.ecco_free_power_start_scheduled
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        state: "on"
+      - condition: template
+        value_template: >-
+          {%- set b = states('input_text.ecco_auto_booking_free_power').split(';') -%}
+          {%- set o = states('input_text.ecco_auto_origin_free_power').split(';') -%}
+          {%- set bs = (b[2] | int(0)) if b | length == 7 else 0 -%}
+          {%- set nowt = as_timestamp(now()) -%}
+          {%- set pr = as_timestamp(trigger.to_state.state, 0) if trigger.id == 'press' else nowt -%}
+          {{ b | length == 7 and b[0] == 'BOOKED' and bs > 0 and nowt >= bs - 30 and nowt <= bs + 900
+             and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == bs
+             and o | length == 6 and o[0] == 'AUTO' and (o[2] | int(0)) == bs
+             and (nowt - pr) <= 30 and (pr - nowt) <= 5 }}
+      # D-11 c (round 9): a press that carries a user id is a person's (a dashboard call, or a person who started the start script himself) and is never marked as the script's; a press whose context cannot be
+      # read is unproven and is not marked either. The press event's own context is used for the press trigger, the stored context of the button for the operation trigger (the flag rises a moment after the press).
+      - condition: template
+        value_template: >-
+          {%- set bs0 = states['button.ecco_clock_dongle_start_free_power_charge_now'] -%}
+          {%- set tc = trigger.to_state.context if (trigger.id == 'press' and trigger.to_state is not none and trigger.to_state.context is defined) else bs0.context if (bs0 is not none and bs0.context is defined) else none -%}
+          {%- set hid = states('input_text.ecco_free_power_start_press_context') -%}
+          {%- set newp = trigger.id != 'press' or (trigger.from_state is not none and trigger.to_state is not none and trigger.from_state.state not in ['unavailable']
+                         and trigger.to_state.state not in ['unavailable', 'unknown'] and trigger.from_state.state != trigger.to_state.state) -%}
+          {{ newp and tc is not none and tc.user_id is defined and tc.user_id is none and tc.id is defined and hid not in ['', 'unknown', 'unavailable'] and (tc.id | string) == hid }}
+    actions:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_booking_free_power
+        data:
+          value: "{{ 'STARTING;' ~ (states('input_text.ecco_auto_booking_free_power').split(';')[1:] | join(';')) }}"
+
+  # A start that the dongle NEVER BEGAN is not a run (review findings FPD-12 and FPD-13). The mark goes back only on PROOF, never on a guess: when the start script has finished, its own final result text
+  # (written by the script itself, immediately before it ends, and not yet overwritten by anybody: an owner can start his own run only after the script has finished) says that nothing started, and the
+  # dongle's operation flag and lease flag both read off.
+  #   a start refused at the dongle's gate (FAILED TO START ... nothing written), a start window that ended (FAILED TO START - authorised window ...) or retries that ended with no start (FAILED TO START -
+  #   retries ended ... without the words "Free Power is active now") go back to BOOKED: the run did not start, it is judged at its deadline (NOT CLEAN: the start failed, automatic Free Power pauses).
+  #   a start somebody stopped before anything began (CANCELLED, BLOCKED: the owner's Off, the schedule gate, a hold) is closed as CANCELLED, as for a booking disarmed before its start (no verdict).
+  # Anything else is NOT proof and the mark stays STARTING until its deadline: no answer from the dongle (the readings may be stale, an API stall: the lease can still come on and then it is marked STARTED), a
+  # transaction that began and failed (the firmware can start late), an empty or foreign text, a Home Assistant start in the middle of the start (the script's own text is still STARTING then).
+  - id: ecco_lease_guard_auto_press_revert
+    alias: "ECCO - Lease guard: a start the dongle never began is not a run (STARTING goes back to BOOKED, or CANCELLED when it was stopped)"
+    description: >-
+      Writes STARTING -> BOOKED (a refused or failed-before-the-gate start) or STARTING -> CANCELLED (a stopped start) in the booking record when the start script has finished and its own final result text
+      proves that nothing began. Anything not proven stays STARTING. Presses nothing, arms nothing.
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: script.ecco_free_power_start_scheduled
+        to: "off"
+        id: script_off
+    conditions:
+      - condition: template
+        value_template: "{{ states('input_text.ecco_auto_booking_free_power').startswith('STARTING;') }}"
+    actions:
+      - variables:
+          b: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          r: "{{ states('input_text.ecco_free_power_schedule_last_result') }}"
+          stopped: "{{ r.startswith('CANCELLED') or r.startswith('BLOCKED') }}"
+          refused: >-
+            {{ r.startswith('FAILED TO START')
+               and ('nothing written' in r or r.startswith('FAILED TO START - authorised window')
+                    or (r.startswith('FAILED TO START - retries ended') and 'Free Power is active now' not in r)) }}
+      - condition: template
+        value_template: >-
+          {{ b | length == 7 and b[0] == 'STARTING' and (stopped or refused)
+             and is_state('binary_sensor.ecco_clock_dongle_free_power_operation_in_progress', 'off')
+             and is_state('binary_sensor.ecco_clock_dongle_free_power_active', 'off') }}
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_booking_free_power
+        data:
+          value: "{{ ('CANCELLED;' if stopped else 'BOOKED;') ~ (b[1:] | join(';')) }}"

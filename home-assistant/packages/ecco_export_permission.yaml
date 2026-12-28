@@ -1,0 +1,270 @@
+# ECCO Pro - EXPORT PERMISSION record: the export figure the OWNER confirmed from his network paperwork, checked against the dongle (work item A3 of the automatic-path spec, gate G10).
+#
+# NOT INSTALLED, NOT LIVE-PROVEN. Offline only. This package only RECORDS and REPORTS. It never presses a button, never writes a register, never changes a dongle number, never arms or starts
+# anything. Its one automation only turns its own tick OFF. The schedule gate (ecco_schedule_gate.yaml) reads the state below and refuses a Dump to Grid start while it is not CONFIRMED.
+#
+# WHY. A supervised Dump proves that ECCO keeps to a limit; it does not prove that the limit is ALLOWED. The permitted export power comes from the owner's network paperwork only. Today the dongle
+# refuses a maximum grid export of 0 (not configured) but accepts the 8000 W placeholder, and nothing records what the owner confirmed. This record holds that figure and compares it with what
+# the dongle really holds. ECCO never invents, raises or assumes a figure: there is NO figure in this file, only the owner's typed one and the dongle's live numbers.
+#
+# THE RECORD (all written by script.ecco_export_permission_confirm, never by anything else):
+#   figure        the permitted export power in watts, typed TWICE (a mistyped figure is refused), with the BASIS in words (for example which letter and from whom) and the LETTER DATE
+#   stamp         the dongle's maximum grid export and power ceiling AT THE MOMENT OF CONFIRMING (read, never typed), and a second copy of the figure
+#   tick          the owner's tick. It is turned ON only by the confirm script, and turned OFF by it first, by script.ecco_export_permission_clear (anyone), and by the automation below.
+#
+# THE STATE (sensor.ecco_export_permission_state):
+#   CONFIRMED      tick on, figure present and equal to its stamp, basis and letter date present, the dongle's maximum grid export AND power ceiling readable, equal to what they were when confirmed, and
+#                  neither above the figure (the dongle's export limit at or below the permitted figure, and the battery power ceiling at or below it too: the ceiling must not exceed what may be exported)
+#   NOT_CONFIRMED  no tick, or a figure, basis or letter date is missing: no permission is recorded
+#   MISMATCH       the tick is on but something no longer agrees: the figure helper was edited after the tick, the dongle's export limit or power ceiling changed since, or either is above the figure
+#   UNREADABLE     the tick is on but the dongle's export limit or ceiling cannot be read, or reads 0 or below (0 = not configured)
+# Anything but CONFIRMED refuses a Dump to Grid start in the schedule gate (reasons EXPORT_NOT_CONFIRMED, EXPORT_MISMATCH, EXPORT_UNREADABLE). It never blocks an End, a Cancel, an Off or a restore.
+#
+# THE AUTOMATION (ecco_export_permission_untick): when the dongle's maximum grid export or power ceiling CHANGES from one reading to another (neither from nor to unknown or unavailable, so a
+# reboot or a Wi-Fi drop of the dongle does nothing) while the tick is on, it turns the tick OFF and says so. The tick then stays off until the owner confirms again, even if the number goes back
+# (the state above already reads MISMATCH while the number differs from its stamp, also after a reboot that comes back with another number; this makes the clearing stick for a change seen
+# live). It writes nothing else.
+#
+# WHO MAY CONFIRM. script.ecco_export_permission_confirm needs the OWNER's own Home Assistant user (context.user_id equal to input_text.ecco_auto_owner_user_id of ecco_auto_evidence.yaml; empty
+# or missing = nobody: fail closed), confirm true, the figure typed twice, a basis, a letter date that is a real date not in the future, a figure of at least 1000 W and at most 30000 W (typing
+# sanity bounds, not permissions), and the dongle's export limit and power ceiling both readable, above 0 and AT OR BELOW the figure: the owner lowers the dongle's own numbers first (a supervised
+# step), then confirms. context.user_id in a script is RECALLED from Home Assistant, not yet proven on the isolated real Home Assistant. A person who holds an administrator token can write the
+# helpers directly; that is a known limit of every helper in Home Assistant, stated here and not hidden.
+#
+# NOT BUILT HERE (stated so nobody assumes it): a rule that refuses a figure above a single-phase supply's usual limit unless the letter is recorded as a larger connection. That figure is
+# general knowledge, not something this repository may hard-code; the typed-twice rule, the basis and the letter date are the safeguards instead. The owner decides whether to add it.
+#
+# DEPLOY. One file to /config/packages/ecco_export_permission.yaml with ecco_auto_evidence.yaml (the owner id helper) and ecco_dump_limits.yaml; configuration check; restart (new helpers).
+# INSTALL ORDER MATTERS: the schedule gate edit that reads this state refuses every Dump to Grid start until the owner has confirmed a figure. Remove: delete the file and restart (the gate then
+# reads the state as unreadable and keeps refusing Dump starts: it fails closed).
+
+input_number:
+  ecco_export_permission_figure_w:
+    name: ECCO Export Permission Figure
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+  ecco_export_permission_figure_stamp_w:
+    name: ECCO Export Permission Figure Stamp
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+  ecco_export_permission_limit_stamp_w:
+    name: ECCO Export Permission Dongle Export Limit At Confirm
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+  ecco_export_permission_ceiling_stamp_w:
+    name: ECCO Export Permission Dongle Power Ceiling At Confirm
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+    unit_of_measurement: W
+
+input_text:
+  ecco_export_permission_basis:
+    name: ECCO Export Permission Basis
+    icon: mdi:file-document-outline
+    max: 255
+  ecco_export_permission_letter_date:
+    name: ECCO Export Permission Letter Date
+    max: 10
+  ecco_export_permission_result:
+    name: ECCO Export Permission Last Result
+    max: 255
+
+input_boolean:
+  ecco_export_permission_ticked:
+    name: ECCO Export Permission Ticked
+    icon: mdi:check-decagram-outline
+
+input_datetime:
+  ecco_export_permission_confirmed_at:
+    name: ECCO Export Permission Confirmed At
+    has_date: true
+    has_time: true
+
+template:
+  - sensor:
+      - name: ECCO Export Permission State
+        unique_id: ecco_export_permission_state
+        icon: mdi:transmission-tower-export
+        state: >-
+          {%- set tick = is_state('input_boolean.ecco_export_permission_ticked', 'on') -%}
+          {%- set f = states('input_number.ecco_export_permission_figure_w') | float(0) -%}
+          {%- set fs = states('input_number.ecco_export_permission_figure_stamp_w') | float(0) -%}
+          {%- set l0 = states('input_number.ecco_export_permission_limit_stamp_w') | float(0) -%}
+          {%- set c0 = states('input_number.ecco_export_permission_ceiling_stamp_w') | float(0) -%}
+          {%- set basis = states('input_text.ecco_export_permission_basis') | trim -%}
+          {%- set when = states('input_text.ecco_export_permission_letter_date') | trim -%}
+          {%- set m = states('number.ecco_clock_dongle_dump_to_grid_max_grid_export') | float(-1) -%}
+          {%- set c = states('number.ecco_clock_dongle_dump_to_grid_power_ceiling') | float(-1) -%}
+          {%- if not tick or not (f > 0) or basis in ['', 'unknown', 'unavailable'] or when in ['', 'unknown', 'unavailable'] -%}NOT_CONFIRMED
+          {%- elif not (m > 0) or not (c > 0) -%}UNREADABLE
+          {%- elif f != fs or m != l0 or c != c0 or m > f or c > f -%}MISMATCH
+          {%- else -%}CONFIRMED{%- endif -%}
+
+      - name: ECCO Export Permission Note
+        unique_id: ecco_export_permission_note
+        icon: mdi:text-box-outline
+        state: >-
+          {%- set s = states('sensor.ecco_export_permission_state') -%}
+          {%- if s == 'CONFIRMED' -%}Export permission is confirmed at {{ states('input_number.ecco_export_permission_figure_w') | float(0) | int(0) }} W (basis recorded, letter dated {{ states('input_text.ecco_export_permission_letter_date') }}). The dongle's export limit and power ceiling are within it.
+          {%- elif s == 'NOT_CONFIRMED' -%}No export permission is confirmed. Dump to Grid will not start until the owner confirms the figure from the network paperwork.
+          {%- elif s == 'MISMATCH' -%}The confirmed export figure and the dongle no longer agree (the figure was edited, or the dongle's export limit or power ceiling changed or is above it). Dump to Grid will not start until the owner confirms again.
+          {%- else -%}The dongle's export limit or power ceiling cannot be read, so the export permission cannot be checked. Dump to Grid will not start.{%- endif -%}
+
+script:
+  ecco_export_permission_confirm:
+    alias: "ECCO - Export permission: the owner confirms the figure"
+    description: >-
+      Records the permitted export figure from the owner's paperwork and ticks it. Owner only. Reads the dongle's numbers, never writes them. Writes only this package's own helpers.
+    mode: single
+    fields:
+      figure_w:
+        description: "The permitted export power in watts"
+      figure_again_w:
+        description: "The same figure typed again"
+      basis:
+        description: "Where the figure comes from, in words"
+      letter_date:
+        description: "The date of that letter as YYYY-MM-DD"
+      confirm:
+        description: "true to confirm"
+    sequence:
+      - variables:
+          f1: "{{ figure_w | default(0) | float(0) }}"
+          f2: "{{ figure_again_w | default(0) | float(0) }}"
+          why: "{{ basis | default('') | string | trim }}"
+          ldate: "{{ letter_date | default('') | string | trim }}"
+          ok_confirm: "{{ (confirm | default(false)) in [true, 'true', 'True', 'on', 'yes'] }}"
+          owner: "{{ states('input_text.ecco_auto_owner_user_id') | trim }}"
+          caller: "{{ context.user_id if (context is defined and context is not none and context.user_id is not none) else '' }}"
+          owner_ok: "{{ owner not in ['', 'unknown', 'unavailable'] and caller != '' and caller == owner }}"
+          m: "{{ states('number.ecco_clock_dongle_dump_to_grid_max_grid_export') | float(-1) }}"
+          c: "{{ states('number.ecco_clock_dongle_dump_to_grid_power_ceiling') | float(-1) }}"
+          ldate_ts: "{{ as_timestamp(ldate ~ ' 00:00:00', 0) if (ldate | length == 10) else 0 }}"
+          refusal: >-
+            {%- if not owner_ok -%}NOT_OWNER
+            {%- elif not ok_confirm -%}CONFIRM_NEEDED
+            {%- elif not (f1 >= 1000 and f1 <= 30000) -%}FIGURE_OUT_OF_RANGE
+            {%- elif f1 != f2 -%}FIGURES_DIFFER
+            {%- elif why | length < 5 -%}BASIS_MISSING
+            {%- elif not (ldate_ts > 0) or ldate_ts > as_timestamp(now()) -%}LETTER_DATE_INVALID
+            {%- elif not (m > 0) -%}DONGLE_EXPORT_LIMIT_UNREADABLE
+            {%- elif not (c > 0) -%}DONGLE_CEILING_UNREADABLE
+            {%- elif m > f1 -%}DONGLE_EXPORT_LIMIT_ABOVE_FIGURE
+            {%- elif c > f1 -%}DONGLE_CEILING_ABOVE_FIGURE
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ refusal | trim != '' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_export_permission_result
+                data:
+                  value: "REFUSED {{ refusal | trim }} - the export permission was not changed"
+        default:
+          # The tick goes OFF first and ON last, so nothing reads CONFIRMED while the record is half written.
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.ecco_export_permission_ticked
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ecco_export_permission_figure_w
+            data:
+              value: "{{ f1 | int(0) }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ecco_export_permission_figure_stamp_w
+            data:
+              value: "{{ f1 | int(0) }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ecco_export_permission_limit_stamp_w
+            data:
+              value: "{{ m | int(0) }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ecco_export_permission_ceiling_stamp_w
+            data:
+              value: "{{ c | int(0) }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_export_permission_basis
+            data:
+              value: "{{ why[:250] }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_export_permission_letter_date
+            data:
+              value: "{{ ldate }}"
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.ecco_export_permission_confirmed_at
+            data:
+              timestamp: "{{ as_timestamp(now()) | int }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.ecco_export_permission_ticked
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_export_permission_result
+            data:
+              value: "OK - export permission confirmed at {{ f1 | int(0) }} W (dongle export limit {{ m | int(0) }} W, power ceiling {{ c | int(0) }} W)"
+
+  ecco_export_permission_clear:
+    alias: "ECCO - Export permission: clear the tick"
+    description: "Turns the tick off. Anyone may call it: taking a permission away is always allowed. Writes only this package's own helpers."
+    mode: single
+    sequence:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ecco_export_permission_ticked
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_export_permission_result
+        data:
+          value: "CLEARED - the export permission tick was turned off"
+
+automation:
+  - id: ecco_export_permission_untick
+    alias: "ECCO - Export permission: a changed dongle limit clears the tick"
+    description: >-
+      When the dongle's maximum grid export or power ceiling changes from one reading to another while the tick is on, turn the tick off. Never turns anything on. A change from or to unknown or
+      unavailable (a reboot, a reconnect) does nothing here; the state sensor still reads MISMATCH while the number differs from its stamp.
+    mode: queued
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id:
+          - number.ecco_clock_dongle_dump_to_grid_max_grid_export
+          - number.ecco_clock_dongle_dump_to_grid_power_ceiling
+        not_from:
+          - unknown
+          - unavailable
+        not_to:
+          - unknown
+          - unavailable
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ecco_export_permission_ticked
+        state: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ecco_export_permission_ticked
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_export_permission_result
+        data:
+          value: "CLEARED - the dongle's export limit or power ceiling changed; the owner must confirm the export permission again"

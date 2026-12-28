@@ -975,8 +975,10 @@ SCHEDULE_PACKAGES = ("home-assistant/packages/ecco_free_power_schedule.yaml", "h
 # nothing else. It gets the same shadow-token test as the two schedule packages; a stale declaration (the file no longer names a helper) is a failure.
 SCHEDULE_GATE_WRITERS = ("home-assistant/packages/ecco_schedule_gate.yaml",)
 # DECLARED READ-ONLY READERS of the two result helpers (any other file that names a helper and is not a schedule package or a dashboard is an
-# undeclared writer / reader). bpd1: the start bypass detector. Declare a reader here only with reader_problems() clean and its own suite.
-SCHEDULE_RESULT_READERS = ("home-assistant/packages/ecco_start_bypass_detector.yaml",)
+# undeclared writer / reader). bpd1: the start bypass detector. rmp26c (pull request 96, the automatic path): the owner permission arranger, the booking arranger and the lease guard read the helpers inside Jinja templates only (a read, never a write).
+# Declare a reader here only with reader_problems() clean and its own suite.
+SCHEDULE_RESULT_READERS = ("home-assistant/packages/ecco_start_bypass_detector.yaml", "home-assistant/packages/ecco_auto_permission.yaml",
+                           "home-assistant/packages/ecco_auto_sessions.yaml", "home-assistant/packages/ecco_lease_guard_auto.yaml")
 # DECLARED STATE-TRIGGER READERS (ramp23, 23 Dec 2026; the ha-fixes lane): a read-only package that reads a helper's state inside Jinja templates (exactly as above) AND wakes on a change of it, as the entity_id of a
 # `- trigger: state` item. A trigger cannot write a helper, so a reader of this class cannot route a shadow string into one; every other occurrence of a helper id in it (a service target, an entity_id of an action, a
 # constructed name) is still refused, and the first class above still refuses a trigger. The session outcome alerts package (phone messages for a scheduled run) is the one member; a file joins only with reader_problems() clean and its own suite.

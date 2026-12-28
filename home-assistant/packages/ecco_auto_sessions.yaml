@@ -1,0 +1,758 @@
+# ECCO Pro - the SESSION ARRANGER: the ONE file that may arm a schedule, and only a Free Power one, only under the owner's standing permission (work item A8 of the automatic-path spec, rule A10-P,
+# gates G01 to G25 for Free Power; the Dump gates are written as STUBS).
+#
+# NOT INSTALLED, NOT LIVE-PROVEN, DEFAULT OFF. Offline only. With no permission given (ecco_auto_permission.yaml reads OFF) this package arranges NOTHING and writes nothing but its own result text. The
+# schedule packages themselves (ecco_free_power_schedule.yaml, ecco_dump_to_grid_schedule.yaml) are UNCHANGED: the arranger books through the same helpers an owner uses and the same validator,
+# gate and start script then judge the booking again. The dongle's refusal is final.
+#
+# THE ONE ARMING CALL. script.ecco_auto_arrange_free_power contains the ONLY `input_boolean.turn_on` on an armed helper anywhere in the repository (test_ecco_nobody_arms.py pins this file and that script as
+# the single arranger). It is called only by automation.ecco_auto_arranger_free_power (every 5 minutes). It is never called by the intelligence, which can only advise.
+#
+# WHAT THE ARRANGER DOES (Free Power), in this order, stopping at the first refusal and writing it in words to input_text.ecco_auto_sessions_result:
+#   1  every precondition: sensor.ecco_auto_permission_free_power reads VALID and sensor.ecco_auto_ready_free_power reads READY; the Free Power armed helper is OFF (an OWNER booking always wins: while the owner has
+#      one, or the Dump schedule has one within 30 minutes of the planned run, the arranger does nothing); sensor.ecco_auto_plan_free_power gives a plan
+#   2  the day is used up BEFORE the booking (script.ecco_auto_perm_count_run): a run that fails still uses the day, so there is no retry loop (gate G23)
+#   3  the owner's draft values of the schedule card (start, duration, power) are saved once and the arranger's are written; they are put back after the run (below)
+#   4  the permission and every precondition are read AGAIN just before the booking is written and again just before the arm (Off at every step up to the press: an Off, a hold, an unreadable
+#      reading, an owner who arms in the meantime or edits the fields, all stop it and put the owner's draft back)
+#   5  the origin record AUTO;<permission number>;<start>;<power>;<minutes>;0 is written BEFORE the arm; the booking record BOOKED;... (for the guard) after it
+#   6  the arm (input_boolean.turn_on). From here the schedule validator, the schedule gate (every minute: permission, readiness, origin, latch, leases ...), the start script (press-time recheck) and the
+#      dongle's own start check each judge the run again and each can only refuse
+#
+# THE PLAN (sensor.ecco_auto_plan_free_power: PLAN;<start epoch>;<minutes>;<source>;<power W> or one reason word). Never above a limit, whatever the advice or the price says:
+#   power     the lowest of the permission's highest power, the PROVEN power of the evidence record, and the effective grid charge limit (sensor.ecco_config_maximum_grid_charge_power, which must be readable and above 0)
+#   start     at least the permission's lead minutes after now, rounded UP to a 5 minute boundary, inside the permission's allowed hours (read as LOCAL clock time of the start and of the end, so a
+#             day on which the clocks change is read correctly, and a window over midnight too)
+#   source    PRICE: the published import price (sensor.ecco_import_rates_ahead) is at or below 0 p for EVERY half-hour of the WHOLE run. The 0 is fixed in code, whatever any helper says; a slot with no price,
+#             a gap, or a price above 0 ends the candidate. Never the cheap night rate, never solar, never a forecast, never a last-known price.
+#             TEST: the owner's one-use TEST PERIOD (script.ecco_auto_declare_test): a dated period of 5 to 15 minutes, only while the permission is a same-day one (given less than 24 hours before its end), cleared when it
+#             is used and at every Home Assistant start. It is the one way to let ECCO do everything else on a day with no free price; it costs about 26 p of day-rate power for 15 minutes at 3000 W.
+#   minutes   the lowest of the permission's longest run, the free window, the battery room (the battery level plus the run's energy plus 5 points must stay below 100 percent, from the live level and the
+#             configured capacity) and the energy left today; a PRICE run under 15 minutes is no run
+#
+# READINESS (sensor.ecco_auto_ready_free_power: READY or the first blocker): permission VALID (or USED_UP by the very run being arranged: the day is counted BEFORE the booking, and a NEW booking needs VALID); evidence
+# LEFT_ALONE and not paused; the dongle's telemetry and configuration online; the plan's export hold clear; a grid import ceiling configured and above 0 (a readable 0 is NO for an automatic run); the saved profile
+# VALID and the live profile match on (a drop of up to 15 seconds is tolerated: the match flickers for about 5 seconds a minute); the phone alert path ready. Anything missing, unavailable or unknown is a blocker.
+#
+# A BOOKED PRICE RUN stays READY only while EVERY half-hour of its whole window is still at or below 0 p and the published list still covers it (BOOKED_PRICE_NOT_FREE otherwise): the origin sensor then reads
+# AUTO_NOT_READY and the schedule gate disarms the booking within about a minute. After the run has started the lease guard takes over the price, half-hour by half-hour.
+#
+# THE BOOKING RECORD (input_text.ecco_auto_booking_free_power) is the run's identity: BOOKED;<number>;<start>;<end>;<power>;<minutes>;<source> is written right after the arm, and only if the schedule's own validator left
+# the booking armed. Its first word then moves BOOKED -> STARTING (the lease guard, at the press of the start button: the run keeps its identity from the press, whatever happens to the armed helper and the
+# origin record in the seconds of a start) -> STARTED (the lease guard, when the lease turns on) -> JUDGED (the verdict watcher, ecco_auto_messages.yaml), or BOOKED -> CANCELLED (this file: a disarm before the
+# start, or a disarm AT or AFTER the start of a booking nothing was pressed for, that the gate, the owner or a restart caused: the outcome the schedule recorded is captured THEN and stored in this status, review
+# finding FPD-10). A STARTING booking is kept until PROOF that nothing began (round 4, FPD-12 to FPD-14): the lease guard moves it back to BOOKED (a start the dongle refused: judged at its deadline) or to
+# CANCELLED (a start somebody stopped before anything began: no verdict) only when the start script's own final result text says so, and never on a guess, a timer or a Home Assistant start. The arranger books
+# nothing while the record says BOOKED, STARTING or STARTED (PREVIOUS_RUN_NOT_JUDGED): every run
+# gets exactly one verdict first. Install ecco_auto_messages.yaml WITH this file: without its verdict watcher the arranger books one run and then waits.
+#
+# THE DAY A RUN IS COUNTED ON is the LOCAL DATE OF ITS START (review finding FPD-3), not the day it is booked: the permission package keeps two dated counters (today and tomorrow), the plan checks the counters of
+# the day each candidate would run on, offers no run beyond tomorrow, and a run booked at 20:05 for 00:00 uses up tomorrow's day, not today's. The permission's end is a limit too (FPD-8): a run is planned only
+# if it starts before the permission ends and is shortened so that it ends by then.
+#
+# B5, THE CHECKS AT THE PRESS (CLOSED OFFLINE in round 3, NOT INSTALLED). The checks above are repeated by the schedule gate once a minute; the Free Power start script (ecco_free_power_schedule.yaml) now also reads
+# sensor.ecco_auto_origin_free_power immediately before EACH press of an automatic booking and presses only while it reads AUTO (a reason that appears in the seconds before a start stops the start before the press).
+# A reason that appears after the press is ended by the lease guard (ecco_lease_guard_auto.yaml). The changed start script is a commissioned, installed file: installing it is a separate owner decision.
+#
+# NOT READ HERE, ON PURPOSE: the shared start gate (ecco_start_gate.yaml) and its control state read model are pinned to their own listed readers, and the time trust package has a readers allow-list;
+# this file is on neither. The recovery latch, other leases, manual writes and import headroom are judged every minute by the schedule gate (which disarms an automatic booking that fails them), by
+# the schedule's own start script at the press and by the dongle. Time trust for Home Assistant schedules (gate G15) is judged by the start script and the dongle; adding it to READY needs the
+# time trust allow-list widened by the integrate stage (reported, not done here).
+#
+# THE OWNER'S DRAFT. The schedule card's three values are shared with the owner. The arranger saves them (input_boolean.ecco_auto_draft_fp_held says a draft is held) and puts them back when its booking is no
+# longer armed (the run started, was cancelled, was disarmed), and at a Home Assistant start (a crash while it held them). Each value goes back ONLY while it still holds what ECCO wrote
+# (input_text.ecco_auto_draft_written): a value the owner changed in the meantime is his and stays. While held, the card shows ECCO's values: sensor.ecco_auto_sessions_note says so.
+#
+# DUMP TO GRID: PARKED. script.ecco_auto_arrange_dump is a STUB. It reads sensor.ecco_auto_dump_advice (a sensor the intelligence's Dump advice must publish one day; today nobody does, so it reads unknown) and
+# refuses until the advice supplies HIGH confidence, a readable reserve and stop level, and a surplus above 0 of energy that came from the sun; with all of that supplied it still ARMS NOTHING: it writes a
+# "would have dumped" line to input_text.ecco_auto_dump_would_log and stops (DUMP_PARKED). It contains no arm call, and no Dump permission can be given. The Dump schedule and its owner-armed runs are untouched.
+#
+# THE LEASE GUARD for automatic runs is a separate file, ecco_lease_guard_auto.yaml (it only ever presses the existing End button).
+#
+# WHAT IT NEVER DOES. Raise or widen a permission, a power, an export figure, a ceiling or a supply limit; override or retry a start the dongle refused; start a missed run after a restart (the schedule package's
+# own R9 rule stays); edit time slots or save the profile; switch the commissioning session on; type a go-word; touch the Real House card; block or delay End, Cancel, Off, STOP GRID CHARGING, a timer, the
+# dead-man or a restore. A restart clears the TEST period and, through the permission's restart rule, suspends everything until the owner resumes it.
+#
+# DEPLOY. With ecco_auto_permission.yaml, ecco_auto_evidence.yaml, ecco_schedule_gate.yaml (its origin reasons), the plan helpers, the Free Power schedule, the runtime config and the alert package. One file
+# to /config/packages/ecco_auto_sessions.yaml, configuration check, restart. Default OFF: nothing happens until the owner has proved the function, recorded LEFT_ALONE, proposed and given the permission,
+# and resumed it after the restart.
+
+input_boolean:
+  ecco_auto_draft_fp_held:
+    name: ECCO Auto Draft Free Power Held
+    icon: mdi:content-save-alert-outline
+  ecco_auto_test_set:
+    name: ECCO Auto Test Period Set
+    icon: mdi:test-tube
+
+input_datetime:
+  ecco_auto_draft_fp_start:
+    name: ECCO Auto Draft Free Power Start
+    has_date: true
+    has_time: true
+  ecco_auto_test_start:
+    name: ECCO Auto Test Period Start
+    has_date: true
+    has_time: true
+
+input_number:
+  ecco_auto_draft_fp_duration:
+    name: ECCO Auto Draft Free Power Duration
+    min: 0
+    max: 1440
+    step: 1
+    mode: box
+  ecco_auto_draft_fp_power:
+    name: ECCO Auto Draft Free Power Power
+    min: 0
+    max: 30000
+    step: 10
+    mode: box
+  ecco_auto_test_minutes:
+    name: ECCO Auto Test Period Minutes
+    min: 0
+    max: 60
+    step: 1
+    mode: box
+
+input_text:
+  ecco_auto_sessions_result:
+    name: ECCO Auto Sessions Last Result
+    max: 255
+  ecco_auto_draft_written:
+    name: ECCO Auto Draft Written By ECCO
+    max: 255
+  ecco_auto_booking_free_power:
+    name: ECCO Auto Booking Free Power
+    max: 255
+  ecco_auto_dump_would_log:
+    name: ECCO Auto Dump Would Have Dumped
+    max: 255
+
+template:
+  - sensor:
+      - name: ECCO Auto Ready Free Power
+        unique_id: ecco_auto_ready_free_power
+        icon: mdi:check-network-outline
+        state: >-
+          {%- set lm = states.binary_sensor.ecco_readiness_live_match -%}
+          {%- set lm_age = (as_timestamp(now()) - as_timestamp(lm.last_changed, 0)) if lm is not none else 99999 -%}
+          {%- set ceil_w = states('input_number.ecco_grid_import_ceiling_w') | float(-1) -%}
+          {#- A BOOKED price run (armed, the booking record's start equals the schedule's start) needs EVERY half-hour of its whole window still at or below 0 p, and a list that covers it (review finding
+              FPD-5): a price that turns paid after the booking disarms it through the origin sensor and the schedule gate. Read only while the booking is armed and BOOKED (the guard judges a started run). -#}
+          {%- set bk = states('input_text.ecco_auto_booking_free_power').split(';') -%}
+          {%- set fp_start = as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0) -%}
+          {%- set pw = namespace(bad=false, covered=0) -%}
+          {%- if is_state('input_boolean.ecco_free_power_schedule_armed', 'on') and bk | length == 7 and bk[0] == 'BOOKED' and bk[6] == 'PRICE' and fp_start > 0 and (bk[2] | int(0)) == fp_start -%}
+            {%- set b_end = bk[3] | int(0) -%}
+            {%- set rates = state_attr('sensor.ecco_import_rates_ahead', 'published') -%}
+            {%- if not (rates is iterable and rates is not string and rates is not mapping) -%}
+              {%- set pw.bad = true -%}
+            {%- else -%}
+              {%- set pw.covered = fp_start -%}
+              {%- for r in rates -%}
+                {%- if r is mapping and (r.get('e') | float(0)) > pw.covered and (r.get('s') | float(0)) < b_end -%}
+                  {%- if (r.get('s') | float(0)) > pw.covered -%}{%- set pw.bad = true -%}{%- endif -%}
+                  {%- if not ((r.get('p') | float(none)) is not none and (r.get('p') | float(none)) <= 0) -%}{%- set pw.bad = true -%}{%- endif -%}
+                  {%- set pw.covered = r.get('e') | float(0) -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {%- if pw.covered < b_end -%}{%- set pw.bad = true -%}{%- endif -%}
+            {%- endif -%}
+          {%- endif -%}
+          {%- if states('sensor.ecco_auto_permission_free_power') not in ['VALID', 'USED_UP'] -%}PERMISSION_NOT_VALID
+          {%- elif not is_state('sensor.ecco_auto_evidence_free_power', 'LEFT_ALONE') -%}EVIDENCE_NOT_CURRENT
+          {%- elif not (is_state('binary_sensor.ecco_clock_dongle_telemetry_online', 'on') and is_state('binary_sensor.ecco_clock_dongle_configuration_online', 'on')) -%}DONGLE_OFFLINE
+          {%- elif not is_state('sensor.ecco_plan_export_hold', 'clear') -%}HOLD_ACTIVE_OR_UNREADABLE
+          {%- elif not (ceil_w > 0) -%}SUPPLY_CEILING_NOT_SET
+          {%- elif not is_state('binary_sensor.ecco_readiness_profile_valid', 'on') -%}PROFILE_NOT_VALID
+          {%- elif not (is_state('binary_sensor.ecco_readiness_live_match', 'on') or (lm is not none and lm.state == 'off' and lm_age < 15)) -%}PROFILE_NOT_MATCHING
+          {%- elif not is_state('binary_sensor.ecco_alert_path_ready', 'on') -%}PHONE_PATH_NOT_READY
+          {%- elif pw.bad -%}BOOKED_PRICE_NOT_FREE
+          {%- else -%}READY{%- endif -%}
+
+      - name: ECCO Auto Plan Free Power
+        unique_id: ecco_auto_plan_free_power
+        icon: mdi:calendar-clock
+        state: >-
+          {%- set nowt = as_timestamp(now()) | int -%}
+          {%- set lead = (states('input_number.ecco_auto_perm_free_power_lead_min') | float(0) | int(0)) * 60 -%}
+          {%- set earliest = (((nowt + lead) + 299) // 300) * 300 -%}
+          {%- set pmax = states('input_number.ecco_auto_perm_free_power_power_w') | float(0) | int(0) -%}
+          {%- set evp = states('sensor.ecco_auto_evidence_power_free_power') | float(0) | int(0) -%}
+          {%- set lim = states('sensor.ecco_config_maximum_grid_charge_power') | float(0) | int(0) -%}
+          {%- set power = [pmax, evp, lim] | min -%}
+          {%- set mmax = states('input_number.ecco_auto_perm_free_power_minutes') | float(0) | int(0) -%}
+          {%- set from_m = states('input_number.ecco_auto_perm_free_power_from_min') | float(-1) | int(-1) -%}
+          {%- set to_m = states('input_number.ecco_auto_perm_free_power_to_min') | float(-1) | int(-1) -%}
+          {%- set rpd = states('input_number.ecco_auto_perm_free_power_runs_per_day') | float(0) -%}
+          {%- set en = states('input_number.ecco_auto_perm_free_power_energy_wh') | float(0) -%}
+          {#- THE DAY A RUN IS COUNTED ON IS THE LOCAL DATE OF ITS START (review finding FPD-3), not the day it is booked: two dated counters (the permission package keeps them, today and tomorrow). -#}
+          {%- set today = now().strftime('%Y-%m-%d') -%}
+          {%- set tomorrow = (as_timestamp(now().replace(hour=12, minute=0, second=0, microsecond=0)) + 86400) | timestamp_custom('%Y-%m-%d') -%}
+          {%- set d1 = states('input_text.ecco_auto_perm_free_power_last_day') -%}
+          {%- set d2 = states('input_text.ecco_auto_perm_free_power_next_day') -%}
+          {%- set r1 = states('input_number.ecco_auto_perm_free_power_runs_today') | float(0) -%}
+          {%- set r2 = states('input_number.ecco_auto_perm_free_power_runs_next') | float(0) -%}
+          {%- set w1 = states('input_number.ecco_auto_perm_free_power_energy_today_wh') | float(0) -%}
+          {%- set w2 = states('input_number.ecco_auto_perm_free_power_energy_next_wh') | float(0) -%}
+          {%- set soc = states('sensor.ecco_battery_soc') | float(-1) -%}
+          {%- set cap = states('sensor.ecco_config_battery_capacity') | float(0) -%}
+          {%- set given = as_timestamp(states('input_datetime.ecco_auto_perm_free_power_given_at'), 0) -%}
+          {%- set until = as_timestamp(states('input_datetime.ecco_auto_perm_free_power_until'), 0) -%}
+          {%- if not (power > 0 and mmax > 0 and from_m >= 0 and to_m >= 0 and from_m != to_m and lead >= 1800) -%}NO_LIMITS
+          {%- elif not (soc >= 0 and soc <= 100 and cap > 0) -%}BATTERY_UNREADABLE
+          {%- elif not (en > 0 and rpd > 0) -%}NO_ENERGY_LEFT
+          {%- else -%}
+            {%- set room_wh = (100 - soc - 5) / 100 * cap * 1000 -%}
+            {%- set room_min = ((room_wh / power) * 60) | int(0) if room_wh > 0 else 0 -%}
+            {%- set ns = namespace(found='', runs=[], cs=0, ce=0, skipped=false) -%}
+            {%- set test_ok = is_state('input_boolean.ecco_auto_test_set', 'on') and (until - given) <= 86400 and given > 0 -%}
+            {%- set ts = as_timestamp(states('input_datetime.ecco_auto_test_start'), 0) | int(0) -%}
+            {%- set tm = states('input_number.ecco_auto_test_minutes') | float(0) | int(0) -%}
+            {%- if test_ok and ts >= earliest and ts <= nowt + 172800 and tm >= 5 and tm <= 15 and ts < until -%}
+              {%- set dt = ts | timestamp_custom('%Y-%m-%d') -%}
+              {%- set rt = r1 if d1 == dt else (r2 if d2 == dt else 0) -%}
+              {%- set wt = w1 if d1 == dt else (w2 if d2 == dt else 0) -%}
+              {%- set en_min_t = (((en - wt) / power) * 60) | int(0) if en > wt else 0 -%}
+              {%- set ts_min = (ts | timestamp_custom('%H') | int(0)) * 60 + (ts | timestamp_custom('%M') | int(0)) -%}
+              {%- set te_ts = ts + tm * 60 -%}
+              {%- set te_min = (te_ts | timestamp_custom('%H') | int(0)) * 60 + (te_ts | timestamp_custom('%M') | int(0)) -%}
+              {%- set inside = (ts_min >= from_m and te_min <= to_m and te_min >= ts_min) if from_m < to_m else (ts_min >= from_m or te_min <= to_m) -%}
+              {%- set until_min_t = ((until - ts) // 60) | int(0) -%}
+              {%- set run_min = [tm, mmax, room_min, en_min_t, until_min_t] | min -%}
+              {%- if not (dt in [today, tomorrow] and rt < rpd and en_min_t > 0) -%}
+                {%- set ns.skipped = true -%}
+              {%- elif inside and run_min >= 5 -%}
+                {%- set ns.found = 'PLAN;' ~ ts ~ ';' ~ run_min ~ ';TEST;' ~ power -%}
+              {%- endif -%}
+            {%- endif -%}
+            {%- if ns.found == '' -%}
+              {%- set rates = state_attr('sensor.ecco_import_rates_ahead', 'published') -%}
+              {%- if rates is iterable and rates is not string and rates is not mapping -%}
+                {%- for r in rates -%}
+                  {%- if r is mapping -%}
+                    {%- set s = r.get('s') | float(none) -%}
+                    {%- set e = r.get('e') | float(none) -%}
+                    {%- set p = r.get('p') | float(none) -%}
+                    {%- if s is not none and e is not none and p is not none and e > s and p <= 0 -%}
+                      {%- if ns.ce == s -%}
+                        {%- set ns.ce = e -%}
+                      {%- else -%}
+                        {%- if ns.ce > 0 -%}{%- set ns.runs = ns.runs + [[ns.cs, ns.ce]] -%}{%- endif -%}
+                        {%- set ns.cs = s -%}
+                        {%- set ns.ce = e -%}
+                      {%- endif -%}
+                    {%- else -%}
+                      {%- if ns.ce > 0 -%}{%- set ns.runs = ns.runs + [[ns.cs, ns.ce]] -%}{%- endif -%}
+                      {%- set ns.cs = 0 -%}
+                      {%- set ns.ce = 0 -%}
+                    {%- endif -%}
+                  {%- endif -%}
+                {%- endfor -%}
+                {%- if ns.ce > 0 -%}{%- set ns.runs = ns.runs + [[ns.cs, ns.ce]] -%}{%- endif -%}
+                {%- for run in ns.runs -%}
+                  {%- if ns.found == '' -%}
+                    {%- set st = [run[0], earliest] | max | int -%}
+                    {%- set st = (((st + 299) // 300) * 300) -%}
+                    {%- set win_min = ((run[1] - st) // 60) | int -%}
+                    {%- set dc = st | timestamp_custom('%Y-%m-%d') -%}
+                    {%- set rc = r1 if d1 == dc else (r2 if d2 == dc else 0) -%}
+                    {%- set wc = w1 if d1 == dc else (w2 if d2 == dc else 0) -%}
+                    {%- set en_min = (((en - wc) / power) * 60) | int(0) if en > wc else 0 -%}
+                    {%- set until_min = ((until - st) // 60) | int(0) -%}
+                    {%- set st_min = (st | timestamp_custom('%H') | int(0)) * 60 + (st | timestamp_custom('%M') | int(0)) -%}
+                    {%- set run_min = [mmax, win_min, room_min, en_min, until_min] | min -%}
+                    {%- set en_ts = st + run_min * 60 -%}
+                    {%- set en_loc = (en_ts | timestamp_custom('%H') | int(0)) * 60 + (en_ts | timestamp_custom('%M') | int(0)) -%}
+                    {%- set in_ok = ((st_min >= from_m and en_loc <= to_m and en_loc >= st_min) if from_m < to_m else (st_min >= from_m or en_loc <= to_m)) -%}
+                    {%- if win_min >= 15 and in_ok and st < until -%}
+                      {%- if not (dc in [today, tomorrow] and rc < rpd and en > wc) -%}
+                        {%- set ns.skipped = true -%}
+                      {%- elif run_min >= 15 -%}
+                        {%- set ns.found = 'PLAN;' ~ st ~ ';' ~ run_min ~ ';PRICE;' ~ power -%}
+                      {%- endif -%}
+                    {%- endif -%}
+                  {%- endif -%}
+                {%- endfor -%}
+              {%- else -%}
+                {%- set ns.found = 'PRICE_UNREADABLE' -%}
+              {%- endif -%}
+              {%- if ns.found == '' -%}{%- set ns.found = 'NO_ENERGY_LEFT' if ns.skipped else 'NO_WINDOW' -%}{%- endif -%}
+            {%- endif -%}
+            {{ ns.found }}
+          {%- endif -%}
+
+      - name: ECCO Auto Ready Dump
+        unique_id: ecco_auto_ready_dump
+        icon: mdi:check-network-outline
+        state: "DUMP_PARKED"
+
+      - name: ECCO Auto Sessions Note
+        unique_id: ecco_auto_sessions_note
+        icon: mdi:text-box-outline
+        state: >-
+          {%- if is_state('input_boolean.ecco_auto_draft_fp_held', 'on') -%}The Free Power schedule card shows values chosen by ECCO for an automatic run. Your own values are saved and are put back when that run is no longer booked.
+          {%- else -%}{{ states('input_text.ecco_auto_sessions_result') }}{%- endif -%}
+
+script:
+  ecco_auto_declare_test:
+    alias: "ECCO - Auto sessions: the owner declares ONE test period for Free Power"
+    description: >-
+      One use, dated, 5 to 15 minutes, only while the permission is a same-day one. Owner only. It lets ECCO do everything else on a day with no free price. Cleared when used and at every Home Assistant start.
+    mode: single
+    fields:
+      start:
+        description: "Local start time as YYYY-MM-DD HH:MM:SS"
+      minutes:
+        description: "5 to 15"
+      confirm:
+        description: "true to confirm"
+    sequence:
+      - variables:
+          st_txt: "{{ start | default('') | string | trim }}"
+          st: "{{ as_timestamp(st_txt, 0) | int(0) }}"
+          mins: "{{ minutes | default(0) | float(0) | int(0) }}"
+          ok_confirm: "{{ (confirm | default(false)) in [true, 'true', 'True', 'on', 'yes'] }}"
+          owner: "{{ states('input_text.ecco_auto_owner_user_id') | trim }}"
+          caller: "{{ context.user_id if (context is defined and context is not none and context.user_id is not none) else '' }}"
+          owner_ok: "{{ owner not in ['', 'unknown', 'unavailable'] and caller != '' and caller == owner }}"
+          given: "{{ as_timestamp(states('input_datetime.ecco_auto_perm_free_power_given_at'), 0) | int(0) }}"
+          until: "{{ as_timestamp(states('input_datetime.ecco_auto_perm_free_power_until'), 0) | int(0) }}"
+          refusal: >-
+            {%- if not owner_ok -%}NOT_OWNER
+            {%- elif not ok_confirm -%}CONFIRM_NEEDED
+            {%- elif not (st > as_timestamp(now())) -%}START_NOT_IN_THE_FUTURE
+            {%- elif not (mins >= 5 and mins <= 15) -%}MINUTES_INVALID
+            {%- elif not is_state('sensor.ecco_auto_permission_free_power', 'VALID') -%}PERMISSION_NOT_VALID
+            {%- elif not (given > 0 and (until - given) <= 86400) -%}PERMISSION_NOT_SAME_DAY
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ refusal | trim != '' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: "REFUSED {{ refusal | trim }} - no test period was set"
+        default:
+          - action: input_datetime.set_datetime
+            target:
+              entity_id: input_datetime.ecco_auto_test_start
+            data:
+              timestamp: "{{ st }}"
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.ecco_auto_test_minutes
+            data:
+              value: "{{ mins }}"
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.ecco_auto_test_set
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_auto_sessions_result
+            data:
+              value: "OK - one test period is set: {{ st_txt }} for {{ mins }} minutes, used once; it counts day-rate power as free for that run only"
+
+  ecco_auto_arrange_free_power:
+    alias: "ECCO - Auto sessions: arrange ONE Free Power run under the standing permission"
+    description: >-
+      The ONLY script that turns an armed helper ON. Books at most one dated Free Power run, inside the permission's limits, only while every gate reads its good value. Default off: with no valid permission it writes only a result text.
+    mode: single
+    sequence:
+      - variables:
+          plan: "{{ states('sensor.ecco_auto_plan_free_power') }}"
+          pp: "{{ plan.split(';') }}"
+          start_ts: "{{ pp[1] | int(0) if pp | length == 5 else 0 }}"
+          mins: "{{ pp[2] | int(0) if pp | length == 5 else 0 }}"
+          source: "{{ pp[3] if pp | length == 5 else '' }}"
+          power: "{{ pp[4] | int(0) if pp | length == 5 else 0 }}"
+          num: "{{ states('input_number.ecco_auto_perm_free_power_number') | float(0) | int(0) }}"
+          dstart: "{{ as_timestamp(states('input_datetime.ecco_dump_to_grid_schedule_start'), 0) | int(0) }}"
+          ddur: "{{ states('input_number.ecco_dump_to_grid_schedule_duration') | float(0) | int(0) }}"
+          dump_near: >-
+            {{ is_state('input_boolean.ecco_dump_to_grid_schedule_armed', 'on')
+               and (start_ts < (dstart + ddur * 60 + 1800)) and (dstart < (start_ts + mins * 60 + 1800)) }}
+          refusal: >-
+            {%- if not is_state('sensor.ecco_auto_permission_free_power', 'VALID') -%}PERMISSION_NOT_VALID
+            {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}NOT_READY_{{ states('sensor.ecco_auto_ready_free_power') }}
+            {%- elif not is_state('input_boolean.ecco_free_power_schedule_armed', 'off') -%}OWNER_BOOKING_OR_UNREADABLE
+            {%- elif states('input_text.ecco_auto_booking_free_power').startswith(('BOOKED;', 'STARTING;', 'STARTED;')) -%}PREVIOUS_RUN_NOT_JUDGED
+            {%- elif not (pp | length == 5 and pp[0] == 'PLAN' and start_ts > 0 and mins > 0 and power > 0) -%}NO_PLAN_{{ plan[:30] }}
+            {%- elif dump_near -%}DUMP_BOOKING_WITHIN_30_MIN
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ refusal | trim != '' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: "NO BOOKING - {{ refusal | trim }}"
+        default:
+          # 2. the day is used BEFORE the booking
+          - action: script.ecco_auto_perm_count_run
+            data:
+              function: free_power
+              energy_wh: "{{ (power * mins / 60) | round(0) | int }}"
+              day: "{{ start_ts | timestamp_custom('%Y-%m-%d') }}"
+          # 3. the owner's draft is saved once (never over an earlier saved draft)
+          - choose:
+              - conditions:
+                  - condition: state
+                    entity_id: input_boolean.ecco_auto_draft_fp_held
+                    state: "off"
+                sequence:
+                  - action: input_datetime.set_datetime
+                    target:
+                      entity_id: input_datetime.ecco_auto_draft_fp_start
+                    data:
+                      timestamp: "{{ as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0) }}"
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.ecco_auto_draft_fp_duration
+                    data:
+                      value: "{{ states('input_number.ecco_free_power_schedule_duration') | float(0) | int(0) }}"
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.ecco_auto_draft_fp_power
+                    data:
+                      value: "{{ states('input_number.ecco_free_power_schedule_power') | float(0) | int(0) }}"
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: input_boolean.ecco_auto_draft_fp_held
+          # 4a. read again before the booking is written
+          - variables:
+              again1: >-
+                {%- if states('sensor.ecco_auto_permission_free_power') not in ['VALID', 'USED_UP'] -%}PERMISSION_NOT_VALID
+                {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}NOT_READY
+                {%- elif not is_state('input_boolean.ecco_free_power_schedule_armed', 'off') -%}OWNER_BOOKING
+                {%- endif -%}
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ again1 | trim == '' }}"
+                sequence:
+                  # what ECCO is about to write, so that the draft is put back only over ECCO's own values and never over an edit the owner made in the meantime
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.ecco_auto_draft_written
+                    data:
+                      value: "{{ start_ts }};{{ mins }};{{ power }}"
+                  - action: input_datetime.set_datetime
+                    target:
+                      entity_id: input_datetime.ecco_free_power_schedule_start
+                    data:
+                      timestamp: "{{ start_ts }}"
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.ecco_free_power_schedule_duration
+                    data:
+                      value: "{{ mins }}"
+                  - action: input_number.set_value
+                    target:
+                      entity_id: input_number.ecco_free_power_schedule_power
+                    data:
+                      value: "{{ power }}"
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.ecco_auto_origin_free_power
+                    data:
+                      value: "AUTO;{{ num }};{{ start_ts }};{{ power }};{{ mins }};0"
+            default:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: "ABORTED {{ again1 | trim }} before the booking was written - nothing was armed"
+          # 4b. read again, and compare the fields with what was written, just before the arm
+          - variables:
+              again2: >-
+                {%- if states('sensor.ecco_auto_permission_free_power') not in ['VALID', 'USED_UP'] -%}PERMISSION_NOT_VALID
+                {%- elif not is_state('sensor.ecco_auto_ready_free_power', 'READY') -%}NOT_READY
+                {%- elif not is_state('input_boolean.ecco_free_power_schedule_armed', 'off') -%}OWNER_BOOKING
+                {%- elif again1 | trim != '' -%}ABORTED_EARLIER
+                {%- elif (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) != start_ts
+                         or (states('input_number.ecco_free_power_schedule_duration') | float(0) | int(0)) != mins
+                         or (states('input_number.ecco_free_power_schedule_power') | float(0) | int(0)) != power -%}FIELDS_CHANGED
+                {%- endif -%}
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ again2 | trim == '' }}"
+                sequence:
+                  # THE ONE ARMING CALL
+                  - action: input_boolean.turn_on
+                    target:
+                      entity_id: input_boolean.ecco_free_power_schedule_armed
+                  # The schedule's own validator answers at once and disarms a booking it refuses: only a booking that is STILL armed is recorded and told as booked.
+                  - choose:
+                      - conditions:
+                          - condition: state
+                            entity_id: input_boolean.ecco_free_power_schedule_armed
+                            state: "on"
+                        sequence:
+                          - action: input_text.set_value
+                            target:
+                              entity_id: input_text.ecco_auto_booking_free_power
+                            data:
+                              value: "BOOKED;{{ num }};{{ start_ts }};{{ start_ts + mins * 60 }};{{ power }};{{ mins }};{{ source }}"
+                          - action: input_text.set_value
+                            target:
+                              entity_id: input_text.ecco_auto_sessions_result
+                            data:
+                              value: "BOOKED - Free Power {{ power }} W for {{ mins }} min at {{ start_ts | timestamp_custom('%Y-%m-%d %H:%M') }} ({{ 'a free price' if source == 'PRICE' else 'the owner test period' }}); it was armed by ECCO under permission #{{ num }}"
+                          - choose:
+                              - conditions:
+                                  - condition: template
+                                    value_template: "{{ source == 'TEST' }}"
+                                sequence:
+                                  - action: input_boolean.turn_off
+                                    target:
+                                      entity_id: input_boolean.ecco_auto_test_set
+                    default:
+                      - action: input_text.set_value
+                        target:
+                          entity_id: input_text.ecco_auto_sessions_result
+                        data:
+                          value: "ABORTED the schedule refused the booking at once ({{ states('input_text.ecco_free_power_schedule_last_result')[:120] }}) - nothing is armed"
+            default:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: "ABORTED {{ again2 | trim }} before the arm - nothing was armed"
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_origin_free_power
+                data:
+                  value: ""
+
+  # The Dump arranger is a STUB: it contains no arm call. It writes the reason it refuses, or, when everything it needs were supplied, a "would have dumped" line, and stops.
+  ecco_auto_arrange_dump:
+    alias: "ECCO - Auto sessions: Dump to Grid arranger (STUB: parked, arms nothing)"
+    description: >-
+      Refuses until the intelligence's Dump advice supplies HIGH confidence, a readable reserve and stop level and a surplus of sun-only energy above 0. Even then it only writes a log line: automatic Dump is parked.
+    mode: single
+    sequence:
+      - variables:
+          conf: "{{ state_attr('sensor.ecco_auto_dump_advice', 'confidence') | default('', true) | string }}"
+          reserve: "{{ state_attr('sensor.ecco_auto_dump_advice', 'reserve_pct') | float(-1) }}"
+          stop: "{{ state_attr('sensor.ecco_auto_dump_advice', 'stop_level_pct') | float(-1) }}"
+          surplus: "{{ state_attr('sensor.ecco_auto_dump_advice', 'sun_surplus_wh') | float(0) }}"
+          refusal: >-
+            {%- if not is_state('sensor.ecco_auto_permission_dump', 'VALID') -%}PERMISSION_NOT_VALID
+            {%- elif conf != 'HIGH' -%}CONFIDENCE_NOT_HIGH
+            {%- elif not (reserve >= 0 and reserve <= 100) -%}RESERVE_UNREADABLE
+            {%- elif not (stop > reserve and stop <= 90) -%}STOP_LEVEL_NOT_ABOVE_RESERVE
+            {%- elif not (surplus > 0) -%}NO_SUN_SURPLUS
+            {%- endif -%}
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ refusal | trim != '' }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.ecco_auto_sessions_result
+                data:
+                  value: "NO DUMP - {{ refusal | trim }} (automatic Dump to Grid is parked)"
+        default:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_auto_dump_would_log
+            data:
+              value: "{{ (now().strftime('%Y-%m-%d %H:%M') ~ ' WOULD HAVE DUMPED ' ~ (surplus | round(0) | int) ~ ' Wh of sun surplus down to ' ~ (stop | round(0) | int) ~ '% (plan only) | ' ~ states('input_text.ecco_auto_dump_would_log'))[:255] }}"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.ecco_auto_sessions_result
+            data:
+              value: "DUMP_PARKED - a would-have-dumped line was logged; nothing was armed"
+
+automation:
+  - id: ecco_auto_arranger_free_power
+    alias: "ECCO - Auto sessions: arrange a Free Power run (every 5 minutes, only under a valid permission)"
+    mode: single
+    max_exceeded: silent
+    triggers:
+      - trigger: time_pattern
+        id: cadence
+        minutes: "/5"
+    conditions:
+      - condition: state
+        entity_id: sensor.ecco_auto_permission_free_power
+        state: "VALID"
+      - condition: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        state: "off"
+    actions:
+      - action: script.ecco_auto_arrange_free_power
+
+  # The owner's draft comes back when the arranger's booking is no longer armed (run started, cancelled or disarmed) and at a Home Assistant start (a crash while it held them).
+  - id: ecco_auto_draft_restore
+    alias: "ECCO - Auto sessions: put the owner's draft back after an automatic booking"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        to: "off"
+        id: disarmed
+      - trigger: homeassistant
+        event: start
+        id: start
+      - trigger: state
+        entity_id: input_boolean.ecco_auto_draft_fp_held
+        to: "on"
+        id: held
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ecco_auto_draft_fp_held
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        state: "off"
+    actions:
+      # a short wait, so that the arranger's own writes (draft saved, fields written, arm) have finished before a stale "off" is read
+      - delay:
+          seconds: 20
+      - condition: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        state: "off"
+      - condition: template
+        value_template: >-
+          {{ not is_state('script.ecco_auto_arrange_free_power', 'on') }}
+      # each field goes back only if it still holds the value ECCO wrote: a field the owner changed in the meantime is his, and stays
+      - variables:
+          wr: "{{ states('input_text.ecco_auto_draft_written').split(';') }}"
+          wr_ok: "{{ wr | length == 3 }}"
+          cur_start: "{{ as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0) }}"
+          cur_dur: "{{ states('input_number.ecco_free_power_schedule_duration') | float(0) | int(0) }}"
+          cur_pow: "{{ states('input_number.ecco_free_power_schedule_power') | float(0) | int(0) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ wr_ok and cur_start == (wr[0] | int(-1)) }}"
+            sequence:
+              - action: input_datetime.set_datetime
+                target:
+                  entity_id: input_datetime.ecco_free_power_schedule_start
+                data:
+                  timestamp: "{{ as_timestamp(states('input_datetime.ecco_auto_draft_fp_start'), 0) | int(0) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ wr_ok and cur_dur == (wr[1] | int(-1)) }}"
+            sequence:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.ecco_free_power_schedule_duration
+                data:
+                  value: "{{ states('input_number.ecco_auto_draft_fp_duration') | float(0) | int(0) }}"
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ wr_ok and cur_pow == (wr[2] | int(-1)) }}"
+            sequence:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.ecco_free_power_schedule_power
+                data:
+                  value: "{{ states('input_number.ecco_auto_draft_fp_power') | float(0) | int(0) }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_draft_written
+        data:
+          value: ""
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ecco_auto_draft_fp_held
+
+  # A booking that is disarmed BEFORE its start was cancelled: no press can have been made, so the record says CANCELLED and neither the guard nor the verdict ever treats an owner's own run at the same time
+  # as the arranger's (review finding FPD-2). A disarm at or after the start time is the end of a start attempt (the schedule's own start script turns the helper off when it has finished, whether the run
+  # started or not): the record stays BOOKED and the verdict watcher judges it (ecco_auto_messages.yaml). Every cancel route lands here: Off, the card's cancel, the schedule gate, a restart.
+  - id: ecco_auto_booking_cancel
+    alias: "ECCO - Auto sessions: a booking disarmed before its start is recorded as cancelled"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        from: "on"
+        to: "off"
+        id: disarmed
+    actions:
+      - variables:
+          b: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          b_start: "{{ b[2] | int(0) if b | length == 7 else 0 }}"
+      - condition: template
+        value_template: "{{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and as_timestamp(now()) < b_start }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_booking_free_power
+        data:
+          value: "{{ 'CANCELLED;' ~ (b[1:] | join(';')) }}"
+
+  # A booking that is disarmed AT OR AFTER its start while nothing was pressed for it (the record still says BOOKED: a press moves it to STARTING, see ecco_lease_guard_auto.yaml) was ended before its press
+  # by the gate, the owner or a restart, or its start failed without a press (the dongle offline for the whole retry window). The schedule's own start script writes how that attempt ended into the shared
+  # result text (the Free Power schedule's last result helper): BLOCKED, CANCELLED or MISSED mean a start that somebody stopped before the press (closed here as CANCELLED: no verdict, nothing paused);
+  # anything else (FAILED, an arm that never came, a text nobody wrote) leaves the booking BOOKED and it is judged NOT CLEAN at its deadline. The outcome is read ONCE, here, when the booking is disarmed and the
+  # start script has finished, and stored in the booking record, so that the verdict never depends on the shared text at the deadline (review finding FPD-10: an owner who later arms and cancels his own run
+  # writes CANCELLED into the same text, which used to excuse a failed automatic start). Only the arranger's own booking counts: the schedule's start must still be the booked start when the helper turns
+  # off (an owner's later booking has a start in the future, so it never matches).
+  - id: ecco_auto_booking_attempt_closed
+    alias: "ECCO - Auto sessions: a booking stopped after its start with nothing pressed is closed from the outcome the schedule recorded"
+    mode: queued
+    max: 5
+    max_exceeded: silent
+    triggers:
+      - trigger: state
+        entity_id: input_boolean.ecco_free_power_schedule_armed
+        from: "on"
+        to: "off"
+        id: disarmed
+    actions:
+      - variables:
+          b: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          b_start: "{{ b[2] | int(0) if b | length == 7 else 0 }}"
+          mine: >-
+            {{ b | length == 7 and b[0] == 'BOOKED' and b_start > 0 and as_timestamp(now()) >= b_start
+               and (as_timestamp(states('input_datetime.ecco_free_power_schedule_start'), 0) | int(0)) == b_start }}
+      - condition: template
+        value_template: "{{ mine }}"
+      # the schedule's own start script may still be finishing (it writes the outcome of the attempt when it ends)
+      - wait_template: "{{ not is_state('script.ecco_free_power_start_scheduled', 'on') }}"
+        timeout: "00:12:00"
+        continue_on_timeout: true
+      - delay:
+          seconds: 3
+      - variables:
+          b2: "{{ states('input_text.ecco_auto_booking_free_power').split(';') }}"
+          r: "{{ states('input_text.ecco_free_power_schedule_last_result') }}"
+          stopped: "{{ r.startswith('BLOCKED') or r.startswith('CANCELLED') or r.startswith('MISSED') }}"
+      - condition: template
+        value_template: "{{ b2 | length == 7 and b2[0] == 'BOOKED' and (b2[2] | int(0)) == b_start and stopped }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.ecco_auto_booking_free_power
+        data:
+          value: "{{ 'CANCELLED;' ~ (b2[1:] | join(';')) }}"
+
+  # The test period is one use and never survives a restart.
+  - id: ecco_auto_test_clear_at_start
+    alias: "ECCO - Auto sessions: a Home Assistant start clears the test period"
+    mode: single
+    triggers:
+      - trigger: homeassistant
+        event: start
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.ecco_auto_test_set

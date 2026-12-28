@@ -509,6 +509,26 @@ class R1PassThrough:
 
     kMaxCurrentA = 185
 
+    # fw25 (pull request 96): the bounded re-raise after a forced decrease (RR1) and the wait for the planned stop at a lowered night target (D7). Both are proven by their own host harnesses
+    # (registry/tests/test_fw25_reraise.py, test_fw25_target_stop.py). This model proves the LEGACY lease engine, so like every other R1 call here they are TRANSPARENT: the plan's own request goes to the
+    # ordinary rule as before (no raise is held back), the tracker counts nothing and the planned-stop wait answers no (the lease ends at the target as before).
+    kReraiseStepA = 20
+
+    def r1_reraise_target(self, plan_request_a, v_a, floor_a):
+        return plan_request_a
+
+    def r1_reraise_track(self, ok_ticks, ct_ok, mean_w, latest_w, ceiling_w, rise_w, since_write_s):
+        return 0
+
+    def r1_reraise_request(self, plan_request_a, v_a, forced_writes, ok_ticks, floor_a):
+        return plan_request_a
+
+    def r1_target_stop_mark(self, rt, f):
+        return None
+
+    def r1_target_stop_wait(self, rt, f):
+        return False
+
     def r1_stop_handover(self, rt, f, stop_owed):
         self._note("r1_stop_handover", bool(stop_owed))
         return self.HO_READY if self.handover_ready else self.HO_WAIT
@@ -597,7 +617,8 @@ _R1_NAMES = frozenset({"ceiling_in_force_w", "ceiling_fact_w", "bounded_cap_w", 
                        "r1_fp_start_check", "r1_gentle_start_safe_a", "r1_editor_hold", "r1_editor_commit", "r1_editor_take_hold", "r1_editor_hold_text", "r1_grid_charge_live", "urm_latch", "R_F4_LATCHED",
                        "r1_sync_hold", "r1_sync_take_hold", "r1_sync_hold_text", "r1_note_inverter_clock", "r1_note_inverter_clock_invalid",
                        "r1_census_is_busy", "r1_census_busy", "r1_census_is_owed", "r1_census_owed", "r1_battery_fresh", "r1_inverter_clock_fresh", "r1_profile_class", "r1_profile_cache",
-                       "r1_battery_frozen", "r1_census_loses", "r1_census_reason_names_loss", "r1_utc_offset_s"})
+                       "r1_battery_frozen", "r1_census_loses", "r1_census_reason_names_loss", "r1_utc_offset_s",
+                       "kReraiseStepA", "r1_reraise_target", "r1_reraise_track", "r1_reraise_request", "r1_target_stop_mark", "r1_target_stop_wait"})
 
 
 _R1_REF_DECL = re.compile(r"ecco_r1::(R1Facts|R1Runtime)\s*&\s*")

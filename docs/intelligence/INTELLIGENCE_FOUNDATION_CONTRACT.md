@@ -281,6 +281,211 @@ write, firmware change, reserve helper write, clock write, unattended Dump (A10-
 RESTORED_MOCK}`; **PREPARED is a record only**: no HA write, no Review start, no staging of ACS1 helpers. `Precondition`
 ids and `RefusalCode`s complete it. The vocabulary acts on nothing.
 
+### 7.1 A10-P: the rule for an automatic Free Power or Dump to Grid session (PROPOSED 25 Dec 2026; NOT accepted by the owner; NOT in force)
+
+`UNATTENDED_DUMP_A10P` is named in `NEVER_ALLOWED` but was never defined in this repository. This section defines it. It changes nothing in
+`intelligence/authority_vocab.py`: `NEVER_ALLOWED` (FREE_POWER_ARM, DUMP_TO_GRID_ARM, UNATTENDED_DUMP_A10P and the rest), its exact-match test,
+`DEFAULT_MODE`, `RUNTIME_ALLOWED_MODES`, the sensor-only platform limit and both boundary suites stay exactly as they are, and the set still binds the
+Intelligence code in every mode. The two armed helpers are now also on the boundary suite's banned-string list (they cannot even be named there).
+
+> **A10-P.** No ECCO session of Free Power or Dump to Grid starts without the owner's authority.
+> (a) Intelligence may advise. It may never arm, start, end, extend or authorise a session, in any mode.
+> (b) Authority is either one dated session armed by the owner, or a STANDING PERMISSION given by the owner for one function.
+> (c) Only the session arranger may use a standing permission. It may arm one dated session at a time, through the existing schedule, inside the limits of
+>     the permission, and only while every automatic gate reads its good value.
+> (d) No software may create, renew, resume, extend or widen a standing permission. Resuming after a restart is always the owner's own tap.
+> (e) A standing permission that is missing, unreadable, expired, suspended, used up or inconsistent is no permission.
+
+Status of the build behind it (offline, nothing installed, every automatic behaviour OFF by default): the whole-tree test that nothing arms a schedule
+(`home-assistant/tests/test_ecco_nobody_arms.py`); the evidence record tied to firmware, power and export figure (`ecco_auto_evidence.yaml`); the export
+permission record wired into the schedule gate (`ecco_export_permission.yaml`); the standing permission with its restart rule and origin record
+(`ecco_auto_permission.yaml`); the one arranger and the guard for automatic runs (`ecco_auto_sessions.yaml`, `ecco_lease_guard_auto.yaml`), for Free Power only;
+the owner's own message channel (`ecco_auto_messages.yaml`). Automatic Dump to Grid is PARKED: its give is refused and its arranger is a stub that arms nothing,
+until the intelligence supplies HIGH confidence, a reserve and a surplus of sun-only energy and an independent review closes.
+
+Changes made after the independent review of 25 Dec 2026 (offline, nothing installed): an Off is never lost (the lease guard keeps a decided stop pending and retries every minute until it has pressed
+End once, tells the owner after 5 minutes, and the answer to the owner says ENDING until the settings are back, for a run the guard has proven to be ECCO's: round 9, decision D-11 d, below); each automatic booking carries its identity in its record (BOOKED, STARTED, CANCELLED, JUDGED)
+so that an owner's own run at the same time is never taken for it; every booking gets exactly one verdict, also a start that failed, a lease whose end was never seen and a link drop at the end, and the arranger
+books nothing until the previous run has its verdict; a run is counted on the day it STARTS (two dated counters), and the permission's end is a limit of the plan; a booked price run stays booked only while its
+whole window is still free; a restart also writes each resumed-at time before its given-at time, so a host that boots with a wrong clock cannot turn a permission valid by itself.
+
+Round 3 (26 Dec 2026, offline, nothing installed): the run keeps its identity from the PRESS of the start button, not from the moment the dongle's lease reads active. The booking record moves BOOKED -> STARTING
+(written at the press, by the lease guard, only for the schedule's own start script and only for a booking the arranger made) -> STARTED (the lease turns on) -> JUDGED, and a start that ends with no lease at all
+goes back to BOOKED only on proof (round 4, below), so an owner's own run a few minutes later is never taken for the arranger's. An Off tapped, a hold set, or a lost setting seen in the seconds of a start (the armed helper and the origin record
+are cleared in that window by the Off, the schedule gate or a restart) is therefore kept and acted on the moment the lease is verified running (a restart keeps an Off across the start but not a hold or a lost setting that came before it: round 5, below), and the answer to the owner says CHECKING (never ENDING, round 9) while a start is under way that the guard has not proven to be ECCO's. A lease that first reads on from unavailable after a short link drop in the start is marked too. The verdict of an automatic run never reads the shared
+schedule text at its deadline: when a booking is disarmed at or after its start with nothing pressed, the outcome the schedule recorded then (BLOCKED, CANCELLED or MISSED) is stored once in the booking record
+(CANCELLED), so an owner who later arms and cancels his own run can no longer excuse a failed automatic start.
+
+Round 4 (26 Dec 2026, offline, nothing installed; review findings FPD-11 to FPD-19): (1) only an End pressed AFTER the run became STARTED counts as already pressed: an End tapped in the seconds of the start (the
+dongle ignores it only until it has stored its snapshot; one tapped later in the start is kept and carried out right after the activation) or for an earlier run no longer stops the guard from ending the run. (2) STARTING is never given up on a guess: not after 10 seconds, not when the dongle's readings are stale (an API
+stall of up to two minutes), not at a Home Assistant start. The only proof that nothing began is the start script's own final result text, read when the script has finished, with the dongle's operation and lease flags
+both off: a refusal at the gate, a start window that ended or retries that ended with no start go back to BOOKED (judged at the deadline: the start failed), a start somebody stopped before anything began (CANCELLED,
+BLOCKED) is closed as CANCELLED (no verdict). An outcome that is not proven stays STARTING until its deadline, when the verdict judges it. (3) A lease is marked as the arranger's only if the press was the start
+script's own (the script is running, or the last press was made before it finished) and the origin record does not say OWNER, so an owner's own run a few seconds after a refused start is never ended. (4) A restart in the
+middle of a start keeps the mark: the run is marked STARTED when the lease comes on (also from unavailable); at that moment only the owner's explicit Off is judged (a restart ends nothing by itself), and any later Off,
+hold or lost setting ends it. The Off answer says ENDING for as long as the mark says STARTING (round 5: unless the lease already reads on and the guard did not mark it, then it says CHECKING; round 9, decision D-11 d: it says CHECKING for as long as the mark says STARTING, and ENDING only once the mark says STARTED). (5) The verdict of a run that never started says so in plain words, a refused start that a hold stopped is closed as
+CANCELLED, and an owner's Off excuses a failed run only if it came while the run or its start attempt was going on (up to 2 minutes after the booked end, or 11 minutes after the booked start), not after. (6) The press
+check in the Free Power start script also treats an origin record that cannot be read as automatic while the arranger's booking record is BOOKED or STARTING for exactly the schedule's start. Left open on purpose: an
+owner who presses the start button himself in the seconds after the start script has finished and before the lease reads on is taken to be starting his own run (the dongle's own timer ends it at its end time, and its dead-man switch and import ceiling guard stop the charging if their own cause arises);
+a start whose outcome cannot be proven keeps the arranger from booking again until its deadline.
+
+Round 5 (26 Dec 2026, offline, nothing installed; review findings FPD-20 to FPD-24): (1) a press of the dongle's start button made after the armed helper turned off is never taken for the start script's (the script
+presses only while the schedule is armed); a raw press made while the schedule is still armed and the script retries a refused start cannot be told from the script's own by its time (round 9, decision D-11 c: a press by a person carries his user id and is
+never taken for it; only a press by another automation, or one Home Assistant did not see being made, stays open, narrowed in round 10 and replaced by the positive identification of the press in round 11 below; the End press asks the dongle to put the settings back). (2) The Off answer says CHECKING, not ENDING, while the booking says STARTING and the lease already reads on: nothing is pending, the run is ended within a minute only if it is proved to be the
+arranger's, otherwise left alone. (3) The lease mark is tried again at every minute tick while the booking says STARTING and the lease reads on, and a mark made at a tick judges the standing reasons as the lease edge does;
+a start button whose time cannot be read never counts as the script's press (round 8, decision D-10; round 5 had accepted it after a restart). (4) A restart in the middle of a start: an Off is kept across a restart
+(the run is ended once); a hold or a lost setting that came before the restart is not, so the owner sets it again or taps Off. (5) The offline model of the dongle makes the start and end buttons unavailable during a link drop
+and brings them back with their last press time, before the lease flag or after it; which order the real Home Assistant follows is an owed proof.
+
+Round 6 (26 Dec 2026, offline, nothing installed; review findings P96SF-1 to P96SF-5): the guard ends a run only when it can prove it started it.
+(1) An owner's own run after an automatic start that failed inside its transaction was taken for the arranger's after a Home Assistant restart or a short link drop in which the lease flag came back
+before the buttons, because its start-button time could not be read, and was then ended (both chains were reproduced in the simulator). Now, the moment a lease reads on while the booking says STARTING and the
+start button's readable time (made in this booking's window) is not the script's, the guard writes the note FOREIGN;<booked start> into its own text helper; it survives a Home Assistant start and the end of a lease
+while the booking says STARTING, and while it stands nothing in this booking is marked STARTED, whatever the start button reads later. An unreadable start-button time is no proof of who pressed it
+(round 8, decision D-10: the round 5 and round 6 exception for a restart that names the booking is gone).
+(2) A run that cannot be proved the arranger's and is left alone, while the booking is still open (BOOKED or STARTING), is never left alone silently: one minute after its lease flag came on, one notice (ecco_lease_guard_auto_unproven) tells the owner (round 7: in one of
+two wordings) and how to end it himself; it is dismissed when the run is marked later or the lease ends.
+(3) The stale comment above the CHECKING answer now says what happens: no stop is pending, the guard looks again at every minute tick, ends the run only if it can then prove it is the arranger's, and otherwise
+leaves it alone and says so in the notice of item (2); SAFETY.md names the case.
+(4) A mark made at a minute tick judges the price at once, as the lease edge does (before: only at the next half-hour); the restart rule (only the owner's Off is judged at the mark of an interrupted start)
+stays in front of it.
+(5) Three mutants of the round-5 rules survived the review's mutation battery and are now caught: a late mark outside the booking window, a restart note of another booking, and an owner's booking with an
+unreadable start button.
+Install ecco_lease_guard_auto.yaml, ecco_auto_permission.yaml, ecco_auto_sessions.yaml and ecco_auto_messages.yaml together (as before; no new entity id, one new notification id).
+
+Round 7 (26 Dec 2026, offline, nothing installed; review findings SF2-R1 to SF2-R6 and the decisions D-2 to D-7 of that day). Every chain below was reproduced in the simulator first, and the new cases fail against the round 6 rules.
+(1) SF2-R1: the note FOREIGN;<booked start> is now written when the owner's press is MADE, not only when a lease is first read on. A new automation inside the guard file (ecco_lease_guard_auto_press_foreign) watches the
+dongle's start button while the booking says STARTING, inside its window, and writes only that note. Before, a restart a few seconds into an automatic start that failed, the owner's own start, and a short link drop in which the lease flag
+came back before the start button, ended with the owner's run marked STARTED and ended; now it is left alone, with the lease flag back before the buttons and with the buttons back first.
+(2) SF2-R5: the evidence that a press was not the script's is the press TIME itself: made after the start script finished, after the armed helper turned off, or later than the script presses. An origin record that reads OWNER is
+not such evidence: while it alone blocks the mark the run stays unmarked and the guard looks again at the next minute tick (it is marked then if the origin record reads as the arranger's again).
+(3) SF2-R4: the notice has two wordings. With the note FOREIGN standing it says that ECCO leaves the run alone. Otherwise it says that ECCO cannot prove yet that it started the run, looks again every minute and ends it only if it
+can then prove it and a reason to stop exists. Both say the dead-man switch in plain words (a safety stop that works by itself when contact is lost) and that the owner can use End himself; neither lists an unreadable start button as a
+reason ECCO will never press End.
+(4) SF2-R2: an unreadable start button right after a restart is NOT proof that the start script pressed it. The first answer of that day kept it as an accepted open case; the owner overruled it (see round 8), so the final rule is
+the one in round 8: an unreadable time marks nothing.
+(5) SF2-R3, decision D-4: the words of SAFETY.md, of the guard header and of this section follow the final rule of round 8. The cases that stay open on purpose are: an owner's press of the raw start button while the start script
+is still retrying a refused start and the schedule is still armed (it cannot be told from the script's own press by its time and the run may be ended, the settings are put back: stated plainly in round 9, narrowed in round 10 and replaced in round 11);
+and an owner's press in the seconds after the script finished that ECCO did not see (his run is not ended).
+(6) SF2-R6, decision D-7: the seven mutants that survived the first battery are caught (no notice dismissal at the mark; the note wiped at the end of a lease; the lease-edge note without the booking window, without its lower press
+bound, and for any booking status; a note of any booking accepted; the notice without the window), and so is a mutant for every new rule. Install the same four files together as before; one new automation (so one new automation entity inside the guard file), no new helper, sensor or notification id.
+
+Round 8 (26 Dec 2026 evening, offline, nothing installed; the owner's decision D-10 and the review findings RSF3-1 to RSF3-6; every chain was reproduced in the simulator first and the new cases fail against the round 7 guard).
+Two different things are kept apart, in the guard header, in SAFETY.md and here. (a) The dongle's own protective stops: its lease timer, its dead-man switch (a safety stop that works by itself when contact is lost), its import
+ceiling guard, its independent F4 stop and the owner's own End. They act on any run, whoever started it, need no proof of who started it, and nothing in this work changes them. (b) The automatic ending by the Home Assistant guard,
+which has five reasons only (permission, hold, setting, price, mismatch): it happens ONLY to a run the guard can PROVE ECCO started; for any run it cannot prove it presses nothing, looks again at every minute tick and tells the owner.
+(1) RSF3-1: a start button whose time cannot be read NEVER marks a run as ECCO's, also not after a restart whose note names the booking (press_unread_ours is removed). While the time is unreadable the run stays unmarked and the minute
+tick looks again; it is marked only when a readable time later proves the script's own press. A press made before this Home Assistant run began and read back readable is still accepted (FPD-23). (2) RSF3-2: a BOOKED booking
+(a press the press mark never saw) is marked at the lease edge only when the readable press time proves the script's own press as for a STARTING booking, and the minute tick looks again; an owner's own start 100 seconds before the
+booked start, or with a start button that cannot be read, is left alone, and the unproven-run notice now covers a BOOKED booking too. (3) The plain cost: if the start-button time of ECCO's own run can never be read (for example a
+restart in the middle of an automatic start), ECCO will not end that run by itself for those five reasons; the dongle's own timer still ends it at its end time, its other protective stops act on their own causes, and the owner can press End himself (through Home Assistant). (4) RSF3-5: both wordings of the notice now say
+that the dongle's own timer, dead-man switch and import ceiling guard still protect the run whoever started it. (5) RSF3-6: a raw press of the dongle's start button while the start script is still retrying a refused start and the schedule is
+still armed cannot be told from the script's own press by its time. The isolated Home Assistant then proved that a press by a person carries his user id, and round 9 builds on it (see below). Install the same four files together as before; no
+new helper, sensor, notification id or automation.
+
+Round 9 (26 Dec 2026 night, offline, nothing installed; the coordinator's decisions D-11 to D-14 and the review finding RSF4-1; every chain below was reproduced in the simulator first, and the new cases fail against the round 8 guard).
+(a) RSF4-1: an owner who presses the start button 5, 30 or 50 seconds BEFORE the booked start started his own run; the start script then finds Free Power active, writes BLOCKED and never presses, but the round 8 guard still marked the run
+as ECCO's (the press was within a minute before the booked start and the script was running) and ended it for an end-time mismatch, a hold or an Off. A BOOKED booking (a press the press mark never saw) is now marked only if the press is
+at or after the booked start minus one second AND the start script's own result for this booking (written since a minute before the booked start) says that it pressed (a start under way, STARTED OK, a start transaction that began,
+or an outcome it could not confirm; never BLOCKED, refused, cancelled, empty or the text of another time). The check is in the marks (lease edge and minute tick), not in the candidate test, so the unproven-run notice is not lost.
+(b) An owner's own run that began well before the booked start, followed by the start script's own press that the dongle refused, is no longer marked: every mark needs the lease flag to have turned on at or after the press and not before it,
+and a STARTING mark also needs the script's own result not to say that the dongle's gate refused the press (nothing written); the notice counts from the later of the lease flag and the booking record's last change. What stays open: a refused
+press whose answer never reached Home Assistant, with a short link drop after it (the lease flag's last change is then later than the press and the script's result only says it could not confirm).
+(c) RSF3-6 is closed for a person. The lab on the isolated Home Assistant 2026.12.2 proved that a press by a person (REST, websocket, a script he starts himself) carries his user id in the context of the button's state change and that a
+press made by an automation, or by a script an automation calls, carries none; the id is lost at a restart and at a rewrite of the button's attributes, so it is read AT the press (the automation ecco_lease_guard_auto_press_foreign writes the
+note FOREIGN, now also for a BOOKED booking, and the note is kept through a restart and the end of a lease) and again from the stored state at the lease edge and the minute tick. A press that carries a user id is never ECCO's: it can only
+make the guard leave a run alone; if the owner starts ECCO's start script himself the nested press inherits his user id and the run is left alone too (the safe direction). A context that cannot be read counts as unproven, not as a person.
+The absence of a user id is never used as proof. What stays open is stated in round 11 below (round 11 adds the positive identification of the press by its context id; the start script's own result of round 10 stays as a second check). The live proof of the user id needs one real press on a supervised day (owner's go) and is NOT done.
+(d) The Off answer promises only what is provable: while the booking says STARTING it says CHECKING (ECCO checks whether it can prove it started the run; if it can it ends it, if it cannot it will not end it; the owner can press End), and ENDING
+only once the booking says STARTED.
+(e) RSF3-7: tests for the press automation and the notice title (a stale note of another booking is replaced at the press; a press before the window; a press time in the future; an attribute-only change; a late press seen only at the lease
+edge; the title of the notice), each with its mutant. (f) RSF3-9: the guard's SETTING reason (the saved profile is no longer valid, or the Home Assistant import ceiling is 0 or unreadable) is a routine soft reason of the Home Assistant guard, not an
+emergency stop; the dongle holds its own import ceiling (11,000 W, or the lower supply limit stored on it in amps) and never reads the Home Assistant ceiling value, so if that value is lost the dongle's own guard keeps working; a ceiling set lower in
+Home Assistant is enforced only by the Home Assistant import guard, which is soft. These stops have corner cases that are on the firmware review's list and are not changed here: a restore that the dongle holds back
+or locks, and one code path (finding C3-GAP, not judged yet) that can leave the import ceiling guard silent in a run that follows a recent import breach. The dongle's protective stops are not all alike: the timer and the owner's End put the settings back (and the dongle can hold a restore back or lock it for a person),
+the dead-man switch, the import ceiling guard and the F4 stop clear the Grid ticks and, in the default protect-only mode, leave the settings as they are until the owner restores them. Install the same four files together as before; no new helper,
+sensor, notification id or automation.
+
+Round 10 (26 Dec 2026 night, offline, nothing installed; the review findings RSF5-1 and RSF5-2; every chain was reproduced in the simulator first and the new cases fail against the round 9 guard).
+(a) RSF5-1: a press by ANOTHER automation of the house carries no user id, so round 9 judged it by its time alone, and a STARTING mark was refused only for the words nothing written. Proved end to end with the real packages: a press with
+no user id in the retry window of a refused start, or in the first second of the script's first attempt, was marked STARTED and ended by a hold at +150 s although the script's own result said that it was waiting, had pressed nothing or
+did not confirm that it started the run. Now a STARTING mark also needs the start script's own result (written since a minute before the booked start) not to say that the script was waiting, pressed nothing, saw its press never reach
+the dongle, was refused at the dongle's gate (nothing written) or did not confirm that it started the run (the words this run did not confirm that it started it). The restart recovery's own text (UNCONFIRMED, this schedule did not
+confirm) is not among those words: the script was killed by the restart and says nothing about its press, so the rule of FPD-23 stays. The result is also read again when a stop is decided, and at every later try, before any End press (a
+run can be marked at the lease edge while the script's own result still holds its first text): once it says that the script's own press did not start the run, the guard presses nothing, clears the pending stop, writes in its result text
+that it leaves the run alone and tells the owner once (the notice of a run that ECCO leaves alone). The plain cost: ECCO's own run is also left alone when the script's own result says that its press never reached the dongle or that it did not
+confirm the start (a late start of its own press); the dongle's own timer still ends it at its end time, its other protective stops act on their own causes, and the owner can press End himself (through Home Assistant).
+(b) RSF5-2: the stated residual of round 9 was not true as built: it said that ECCO cannot tell another automation's press from its own and limited the case to the retry of a refused start. The script's own result does tell them apart once
+it is written, and the case also arises in the first attempt, before ECCO has pressed at all. What stays open is stated in round 11 below: the sentences of this round that limited the open case to the moment before the script's result is written were not true as built and are withdrawn (RSF6-3). Install the same four files together as before; no new helper, sensor, notification id or automation.
+
+Round 11 (27 Dec 2026 morning, offline, nothing installed; the coordinator's decisions E-1 to E-9 and the review findings RSF6-1 to RSF6-6 of the re-check of round 10; the main chains were reproduced with the real packages first and the new cases fail against the round 10 guard).
+(a) E-1, E-2, E-3, RSF6-1 and RSF6-2: the absence of a user id is not proof that ECCO pressed. Reproduced: a press by ANOTHER automation of the house (no user id) was marked as ECCO's own press and ended by a hold at +150 s in nine timings, when the start script's own press was refused
+(the dongle's clock not valid), dropped by the busy dongle or lost (no answer), and the script then wrote STARTED OK or outcome unconfirmed for it. A run is now ECCO's only on POSITIVE identification of the press: the start script writes the context id of its own run into the helper
+input_text.ecco_free_power_start_press_context right before each press (it gates nothing; one new helper in the start script's package), and the guard compares it, at the moment of each real new press of the start button, with the context id of the button's state change; a press made inside
+the script's run carries that id and a press made outside that run carries another one, with one stated exception: an automation or script run and the script it calls share ONE context id (lab fact CID1),
+so a press that a house automation makes in the very run in which it calls the start script looks like ECCO's own (isolated Home Assistant 2026.12.2, lab lane p96-lab2: 24 of 24 own presses matched, 26 of 26 other presses did not; the parent id is not used, an automation that the script's own write triggers carries it). Any other press,
+with or without a user id, before, during or after the script's own press, writes the note FOREIGN at that moment while the booking says BOOKED or STARTING and the press is in its window, and nothing in that booking is then marked or ended. The press mark moves BOOKED to STARTING only for the identified
+press, and a BOOKED mark at the lease edge needs the stored context of the button to carry the same id as well as the older proofs. A press that carries a user id is never ECCO's, also when it carries the script's own id. The words no answer from the dongle and outcome unconfirmed in the script's result
+keep a STARTING mark away and are read again before every End press (the plain cost: ECCO's own late start that the script could not confirm is left alone with a notice; the dongle's timer still ends it), and an outcome it could not confirm no longer counts as a press for a BOOKED mark. The helper is
+cleared when the script ends, at a Home Assistant start and when a lease ends while the script is not running.
+(b) RSF6-3: what stays open, said plainly (isolated simulator and isolated Home Assistant only; not proven on the real dongle or the real button entity): a press that Home Assistant did not see made as a state change of the start button (it reached the dongle by another route, or Home Assistant was
+restarting or busy), during the WHOLE time from the start of the start script until it ends, including its wait for the dongle's answer (up to about two minutes) and the retries after a refused attempt (up to ten minutes). The script's own result then decides, and it can itself be wrong: it writes
+STARTED OK for somebody else's run when its own press was refused or dropped and Free Power turned active while it waited. The guard may then mark and end that run for one of its five reasons (the End press asks the dongle to put the settings saved before the run back, which the dongle can hold back).
+If the write of the helper fails, ECCO's own press looks like any other press and its run is left alone (the plain cost). The cases are pinned in the residual suite; the live proof of the context id on the real button entity needs one real press on a supervised day.
+(c) RSF6-4, RSF6-5, RSF6-6: the answer to Off reads the script's own result too (the same words) and says CHECKING and that ECCO leaves the run alone for a run that was marked too early and that the result disproves; the guard's LEFT ALONE text is cleared at a Home Assistant start (the notice is
+dismissed there), so the owner is told again after a restart; cases pin the told-once rule over several minute ticks, the restart case and a result that changes while the guard's run is under way.
+(d) E-6, the firmware facts of this stage (no firmware change): the dead-man switch, the import ceiling guard and F4 only stop the charging and clear every Grid tick, also the owner's night charge slot; they do not put the settings back, and the owner's Grid ticks stay off until he acts. The owner can press
+End or STOP GRID CHARGING only through Home Assistant: while it is down, only the inverter's own screen helps. A refused second press of the start button overwrites the dongle's status for the rest of the run, after which no Home Assistant guard can press End (the guard then presses nothing, the safe
+direction). The dongle keeps its own import ceiling (11,000 W, or the lower supply limit stored on it in amps) and does not read the Home Assistant ceiling helper. After an earlier import breach, a Free Power run started within 10 minutes of the last raise may have a silent import guard (finding C3-GAP;
+preflight: check that no import breach has stopped charging in the last 10 minutes; listed for the Free Power sheet). Install the changed start script and the guard together (one new helper).
+Round 12 (27 Dec 2026 afternoon, offline, nothing installed; the coordinator's decisions F-1 to F-5 and the review findings RSF7-1 to RSF7-6 of the re-check of round 11; the chains were reproduced with the real packages first and the new
+cases fail against the round 11 guard).
+(a) F-1, RSF7-1 and RSF7-2: one booking, one run. Reproduced: ECCO's own run was marked STARTED and ended while Home Assistant restarted (the dongle was back before the automations ran, so no off change was seen) or by a stop that does
+not put the settings back (the dead-man switch, the independent F4 stop, STOP GRID CHARGING); the booking kept saying STARTED, and a new press 3, 20 or 50 seconds after that stop, or 4 or 15 minutes after the restart, by another automation or
+by the owner with his user id, was taken for ECCO's run and ended by the guard. Now, once the dongle's lease flag has read off after the booking said STARTED, no later lease belongs to that booking: the clearing automation writes the note
+ENDED;<booked start> (when the flag turns off while the booking says STARTED, and at a Home Assistant start when the flag then reads off), a STARTED booking with the note ENDED or FOREIGN is over, the guard presses End for nothing in it with or
+without a user id, a press made while the flag reads off writes the note FOREIGN also for a STARTED booking (and, while the booking is still open, the owner is told as for any foreign press), and a refused second press while ECCO's own run is going on is not counted as foreign and
+does not disturb that run. Only the stricter direction: the guard ends fewer runs.
+(b) F-2, RSF7-3: the answer to Off never says the plain OK while a run is going on that ECCO has not proved to be its own (the booking is not STARTED and the lease flag reads on, a start of a press that was not ECCO's own is under way, or the booking
+says STARTED but is over): it says CHECKING, that ECCO will not end it, and names END FREE POWER - RESTORE NOW.
+(c) F-3, RSF7-4: the sentence in round 11 (a) was not true as built and is corrected: an automation or script run and the script it calls share ONE context id (lab fact CID1), so a start button press that a house automation makes in the very run in
+which it calls the start script looks like ECCO's own; it is a stated residual and is pinned in the residual suite.
+(d) F-4, RSF7-5: the CHECKING answer and the LEFT ALONE text say that the start script's own result does not confirm that its press started the run (the words of the notice), not that the script says the press did not start it: the result can
+also say only that it got no answer or could not confirm the outcome.
+(e) F-5, RSF7-6: two mutants that survived round 11 are closed (the start script's own clearing of its press identity helper at its end; a button that goes unavailable and comes back with the script's own context id is no press).
+
+Round 13 (27 Dec 2026 evening, offline, nothing installed; the findings RSF8-1 and RSF8-2 of the re-check of round 12; the chains were reproduced with the real packages first and the new cases fail against the round 12 files).
+(a) RSF8-1: one restart order was still open. ECCO's own run was marked STARTED and ended while Home Assistant restarted, and the owner pressed the start button (his user id seen by Home Assistant) before its automations were attached: the lease flag
+already read on at their start, so no off change and no press event reached them, no ENDED and no FOREIGN note existed, and the guard ended the new run at its first minute tick (end time not matching the booking, or a hold set later). Now a STARTED
+booking is also over when the start button's last press is later than the booking record's own last change (the moment ECCO's run was marked STARTED; ECCO's own press always comes before it) plus one second and the dongle's lease flag turned on at or
+after that press; the guard presses no End for it, the owner is told as for any run ECCO leaves alone, and the answer to Off says CHECKING and not ENDING. A refused second press during ECCO's own run comes after the lease flag turned on and is not hit. Stated cost:
+a refused second press followed by a short link drop (the lease flag reads unavailable and then on again after the press) looks like a later run, so ECCO then leaves its own run alone (the dongle's status reads REJECTED after a refused press and the guard would press nothing
+anyway). Only stricter: the guard ends fewer runs, never more.
+(b) RSF8-2, and round 12 (b) stated in full: the answer to Off still said the plain OK while ECCO's own run was going on and not proved (a BOOKED booking with the FOREIGN note after a failed write of the press identity, a BOOKED booking without a note, a
+CANCELLED booking) when the dongle's lease flag could not be read (a short link drop: the flag reads unavailable or unknown). Reproduced with the real packages: helper write failed, ECCO's own run active, a link drop, Off: the plain OK. Now, when the lease flag
+reads neither on nor off and the booking is not STARTED (or says STARTED but is over), the answer says CHECKING, that ECCO cannot read just now whether a run is going on, that it will not end a run it has not proved is its own, and names END FREE POWER - RESTORE NOW
+(227 characters, limit 255). A booking that says STARTED and is not over still answers ENDING with an unreadable flag: ECCO proved that run is its own and the guard presses End as soon as the flag reads again and the dongle confirms the run. The plain OK stays only
+while the flag reads off and no start of a press that was not ECCO's own is under way.
+
+**Blocker B5 (closed OFFLINE in round 3, 26 Dec 2026; the changed start script is not installed, and installing it is a separate owner decision).** The automatic gates are re-read by the schedule gate about once a
+minute. The Free Power start script (`home-assistant/packages/ecco_free_power_schedule.yaml`) now also requires, for an automatic booking (its origin record starts with AUTO;), `sensor.ecco_auto_origin_free_power`
+to read AUTO immediately before each press, and presses nothing otherwise: one extra condition, so an owner's booking, a booking with no origin record and a house without the automatic path behave exactly as before
+(`test_ecco_auto_press_check.py` proves that against the package without the condition). A reason that appears in the last seconds before a start now stops the start before the press; a reason that appears after
+the press is ended by the lease guard from the identity written at the press (permission, hold, a lost setting, a price that is no longer free, a mismatch). The Dump start script needs the same before any automatic
+Dump is ever built.
+
+What must stay impossible whatever a permission says: the Intelligence calling a service, arming or writing a dongle entity or a register; software giving,
+renewing, resuming or widening a permission, or raising an export limit, power ceiling, proven level or supply limit; overriding, forcing or endlessly retrying
+a start the dongle refused; selling below the highest of the owner's reserve and a running power-cut reserve; asking for more export than the owner-confirmed
+figure less its margin; starting under a recovery latch, an override, another session, untrusted time or any unreadable gate; starting a missed session after a
+restart; blocking or delaying End, Cancel, Off, STOP GRID CHARGING, a timer, the dead-man or a restore; editing time slots, saving the profile, switching the
+commissioning session on or changing firmware; one function's permission covering the other, or a permission carrying over to new firmware. Known limits, said
+plainly: the dongle's own Start buttons are not bound by any of this; a person holding an administrator token can write the helpers directly; and a booking the
+owner cancelled just before a power cut can come back with its origin record (open review finding M2: the owner decides).
+
+This rule is **proposed text**. It takes effect only when an independent adversarial review of the permission, the arranger and the firmware batch has closed
+with no open blocker AND the owner has accepted it in words (change request for the rule list of section 8: this one needs both).
+
 ## 8. Frozen interfaces and what is not open to a change request
 
 Frozen (pinned by `intelligence/tests/test_intel_contract_signatures.py`):

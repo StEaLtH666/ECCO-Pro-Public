@@ -13,6 +13,8 @@ universe is COMPUTED from code, never typed), and every way of getting that wron
   [5] MUTATIONS (each must fail with the right message): a source dropped; an attribute dropped; an invented attribute; an undeclared
       attribute added to a scratch copy of the contract (constant and payload; constant only); an undeclared advice key; a new
       automation; a new entity; a changed description; an orphan text; a missing text; an unalerted status
+  [5c] D-8 (26 Dec 2026): the diagnostics download is read from the new structure (`_base_diagnostics` holds the literal, `diagnostics` adds the sections that exist only with a switch on); every key is still
+       counted (a key added to either place is UNCATALOGUED), a shape the tool cannot read is refused, and the one section without a text yet is declared, named in the output and checked
   [5b] a diagnostics section that another change adds (the Ghost update's advice_incidents) has its text in DIAG_SECTIONS_ARRIVING: unused
       on a tree without the section, used on one with it, never a way to hide a missing text, and the regeneration a merge needs
 
@@ -21,6 +23,7 @@ Test-only, no network, nothing live. Scratch copies live in the system temp dire
 
 from __future__ import annotations
 
+import ast
 import copy
 import dataclasses
 import json
@@ -222,6 +225,19 @@ try:
     mutate_scratch("a new diagnostics section",
                    [("custom_components/ecco_intelligence/coordinator.py", '"mode": MODE, "versions": {"integration_version"', '"zz_new_section": 1, "mode": MODE, "versions": {"integration_version"')],
                    "UNCATALOGUED diagnostics section zz_new_section")
+    COORD = "custom_components/ecco_intelligence/coordinator.py"
+    mutate_scratch("[D-8] a new diagnostics section added by `diagnostics` itself, next to the switch-gated one (the wrapper's keys are counted too)",
+                   [(COORD, '            out["solar_coordination"] = self.coord.diagnostics()\n', '            out["solar_coordination"] = self.coord.diagnostics()\n            out["zz_wrapper_section"] = 1\n')],
+                   "UNCATALOGUED diagnostics section zz_wrapper_section")
+    mutate_scratch("[D-8] a new diagnostics section added by `diagnostics` outside the switch (it is a section all the same)",
+                   [(COORD, '        return out\n\n    def _base_diagnostics', '        out["zz_always_section"] = 1\n        return out\n\n    def _base_diagnostics')],
+                   "UNCATALOGUED diagnostics section zz_always_section")
+    mutate_scratch("[D-8] `diagnostics` changes the download in a way the tool cannot read (an update): refused, never skipped",
+                   [(COORD, '        return out\n\n    def _base_diagnostics', '        out.update({"zz_updated": 1})\n        return out\n\n    def _base_diagnostics')],
+                   "has a shape that tools/geek_mode_coverage.py cannot read")
+    mutate_scratch("[D-8] a section key that is not a literal: refused",
+                   [(COORD, '            out["solar_coordination"] = self.coord.diagnostics()\n', '            out[self.coord.name] = self.coord.diagnostics()\n')],
+                   "has a shape that tools/geek_mode_coverage.py cannot read")
     mutate_scratch("a new contract envelope field that no entity publishes",
                    [(CONTRACT, "    scorecard_report: Mapping | None = None      # NOT published; never contains 'recommended'",
                      "    scorecard_report: Mapping | None = None      # NOT published; never contains 'recommended'\n    zz_hidden: Mapping | None = None")],
@@ -332,6 +348,67 @@ try:
     T.ENTITY_ATTRS["intel.status"]["zz_stale_text"] = T.N("a text for an attribute that is gone")
     with_text_mutation("a stale entity text", lambda: None, lambda: T.ENTITY_ATTRS["intel.status"].pop("zz_stale_text"),
                        "ORPHAN text (entity layer, intel.status) for attribute zz_stale_text")
+
+    # ---- D-8: the download is read from the new structure; nothing is lost; the one section without a text yet is declared and named ----
+    coord_tree = ast.parse((ROOT / COORD).read_text(encoding="utf-8"))
+    base_real, extra_real = G.diag_section_keys(coord_tree)
+    check("[D-8] the real download: the sections are exactly the keys of the `_base_diagnostics` literal (same order, advice_incidents among them), and `diagnostics` adds only solar_coordination",
+          cu.diag_sections == base_real and "advice_incidents" in base_real and set(T.DIAG_SECTIONS) <= set(base_real) and extra_real == ["solar_coordination"], f"{base_real} {extra_real}")
+    check("[D-8] solar_coordination is conditional and declared pending (no text yet): not a section of the catalogue, named by the universe; every other key is a section",
+          cu.diag_conditional == ["solar_coordination"] and cu.diag_pending == ["solar_coordination"] and "solar_coordination" not in cu.diag_sections and G.DIAG_TEXT_PENDING == ("solar_coordination",),
+          f"{cu.diag_conditional} {cu.diag_pending}")
+    rc_n, out_n = run_tool("geek_mode_coverage.py", "--check")
+    check("[D-8] the tool says in its output that the pending section has no text and no catalogue entry yet (a note, not a failure)", rc_n == 0 and "NOTE" in out_n and "solar_coordination" in out_n and "DIAG_TEXT_PENDING" in out_n, out_n[-300:])
+
+    def dsk(src: str):
+        return G.diag_section_keys(ast.parse(src))
+
+    def dsk_refused(src: str) -> bool:
+        try:
+            dsk(src)
+        except G.UniverseError as exc:
+            return "cannot read" in str(exc)
+        return False
+
+    BASE = "class C:\n    def _base_diagnostics(self):\n        return {\"a\": 1, \"b\": {\"x\": 2}}\n"
+    check("[D-8] shape (a): `diagnostics` returns the literal (the tree before the solar notebook)", dsk("class C:\n    def diagnostics(self):\n        return {\"a\": 1, \"b\": 2}\n") == (["a", "b"], []))
+    check("[D-8] shape (b): the base literal and a key added under an `if`, a second key outside it, a docstring allowed",
+          dsk(BASE + "    def diagnostics(self):\n        \"doc\"\n        out = self._base_diagnostics()\n        if self.on:\n            out[\"c\"] = 1\n        out[\"d\"] = 2\n        return out\n") == (["a", "b"], ["c", "d"]))
+    check("[D-8] shape (b) with nothing added: the base keys only", dsk(BASE + "    def diagnostics(self):\n        out = self._base_diagnostics()\n        return out\n") == (["a", "b"], []))
+    check("[D-8] the dict literal returned by a function defined INSIDE the base is not taken for the download",
+          dsk("class C:\n    def _base_diagnostics(self):\n        def inner():\n            return {\"zz\": 1}\n        return {\"a\": inner()}\n    def diagnostics(self):\n        out = self._base_diagnostics()\n        return out\n") == (["a"], []))
+    for label, src in (
+            ("an update() on the result", BASE + "    def diagnostics(self):\n        out = self._base_diagnostics()\n        out.update({\"c\": 1})\n        return out\n"),
+            ("a key that is not a literal", BASE + "    def diagnostics(self):\n        out = self._base_diagnostics()\n        out[self.k] = 1\n        return out\n"),
+            ("a returned dict instead of the result", BASE + "    def diagnostics(self):\n        out = self._base_diagnostics()\n        return {\"a\": 1}\n"),
+            ("the result never returned", BASE + "    def diagnostics(self):\n        out = self._base_diagnostics()\n        out[\"c\"] = 1\n"),
+            ("the base is not called", BASE + "    def diagnostics(self):\n        out = {}\n        out[\"c\"] = 1\n        return out\n"),
+            ("a base that returns something that is not a literal", "class C:\n    def _base_diagnostics(self):\n        return dict(a=1)\n    def diagnostics(self):\n        out = self._base_diagnostics()\n        return out\n"),
+            ("a base literal with an unpacking", "class C:\n    def _base_diagnostics(self):\n        return {**self.x, \"a\": 1}\n    def diagnostics(self):\n        out = self._base_diagnostics()\n        return out\n"),
+            ("a dict literal with a key that is not a string", "class C:\n    def diagnostics(self):\n        return {1: 1}\n"),
+            ("two methods called diagnostics", "class C:\n    def diagnostics(self):\n        return {\"a\": 1}\nclass D:\n    def diagnostics(self):\n        return {\"b\": 1}\n"),
+            ("no method called diagnostics", "class C:\n    def other(self):\n        return {\"a\": 1}\n")):
+        check(f"[D-8] refused with the finding (the shape cannot be read): {label}", dsk_refused(src))
+    saved_pending = G.DIAG_TEXT_PENDING
+    T.DIAG_SECTIONS["solar_coordination"] = "x"
+    with_text_mutation("[D-8] a text for a section that is still listed as pending (remove the entry so the section is catalogued)", lambda: None, lambda: T.DIAG_SECTIONS.pop("solar_coordination"),
+                       "DIAG_TEXT_PENDING lists solar_coordination, which has a text now")
+    G.DIAG_TEXT_PENDING = saved_pending + ("zz_gone_pending",)
+    try:
+        with_text_mutation("[D-8] a pending entry for a section the diagnostics method does not add", lambda: None, lambda: None, "DIAG_TEXT_PENDING lists zz_gone_pending")
+    finally:
+        G.DIAG_TEXT_PENDING = saved_pending
+    G.DIAG_TEXT_PENDING = ()
+    try:
+        cu_open = G.build_universe()
+        try:
+            G.build_catalogue(cu_open, T)
+            check("[D-8] without the pending declaration the same section is UNCATALOGUED (the declaration is the only thing that lets it through)", False, "no error raised")
+        except G.CoverageError as exc:
+            check("[D-8] without the pending declaration the same section is UNCATALOGUED (the declaration is the only thing that lets it through)",
+                  "UNCATALOGUED diagnostics section solar_coordination" in str(exc) and cu_open.diag_pending == [] and "solar_coordination" in cu_open.diag_sections, str(exc)[:200])
+    finally:
+        G.DIAG_TEXT_PENDING = saved_pending
     # ---- a text that arrives with ANOTHER change (blocker B1 of the merge rehearsal of 25 Nov 2026: the Ghost update adds the diagnostics
     # section advice_incidents, which has a text here; on a tree without that section the text must change nothing, on a tree with it the
     # text must be used, and neither case may hide a missing text) ----

@@ -180,6 +180,8 @@ import _sup1_scope as _sup1  # noqa: E402
 import _rmp23_scope as _rmp23  # noqa: E402
 import _rmp26a_scope as _rmp26a  # noqa: E402
 import _rmp26b_scope as _rmp26b  # noqa: E402
+import _rmp26c_scope as _rmp26c  # noqa: E402
+import _fw25_scope as _fw25  # noqa: E402
 import _tag_inventory as _tags  # noqa: E402
 import _ttr1_scope as _ttr1  # noqa: E402
 import _wsc1_scope as _wsc1  # noqa: E402
@@ -2371,7 +2373,46 @@ RMP26B = Entry(
     note="the pull request 95 core re-seal for the text round: comment lines of the manifest (final inverter wording of the alarms and the dongle-lost notice, the readiness-lost quiet rule as it now is, the word recovery mode) and two sentences "
          "(the drift_export status text and its reason-code step say that the export mode is ECCO's own setting, not a box on the inverter screen); wording only, no frozen logic changed; ZERO firmware, Modbus operation or write; nothing installed",
 )
-POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E, SUP1, RMP23, RMP26A, RMP26B)
+# rmp26c (pull request 96 stacked on pull request 95, the honest re-seal of the stacked tree of 27 Dec 2026; _rmp26c_scope.py): appended at the end of the chain, so its parent is rmp26b. CHAIN-PINNED edit: deployment/ha-manifest.yaml, ONE exact pair (28 Dec 2026, the manifest re-seal: the deploy list gains the eight pull request 96 packages, which the schedule gate it already names needs, and its kit comment says the 69 files the kit tool builds; the firmware YAML is the entry fw25's).
+# THREE FROZEN edits (PEX): the Free Power schedule package (the automatic booking arranger's origin check and the press identity: one comment block, one new helper input_text.ecco_free_power_start_press_context, one more press term and one clearing of the helper; stricter only),
+# ONE line of the frozen suite home-assistant/tests/test_ecco_shadow_check_ux.py (its package-surface pin counts the new helper: input_text 2 in the Free Power schedule package, still an exact count)
+# and ONE declaration of the frozen suite registry/tests/test_failback_shadow_evaluator.py (its Z11 proof lists the declared read-only readers of the schedule result helpers: the three automatic-path packages that read them join). ADDED: the new automatic-path packages (evidence, messages, permission, sessions,
+# value, export permission, lease guard, night plan) and their suites, the intelligence modules and suites of the solar coordination and the night plan, the runtime modules, a document and the scope module. ZERO firmware (the entry fw25's), ecco_core, registry data or Modbus operation; nothing is installed.
+RMP26C = Entry(
+    id="rmp26c", pr="RMP26C", commit="unmerged",
+    reverts=dict(_rmp26c.PINNED_REVERTERS),
+    checkpoints={HA_MANIFEST: "23454bffc002e88fdf4d05caa8932a48dbc97194441883049da1d3f3c2d75a27"},   # sha256 (LF) of the manifest after rmp26c
+    deltas={},
+    added_files=_rmp26c.ADDED_FILES,
+    frozen_reverts=dict(_rmp26c.FROZEN_REVERTERS),
+    frozen_checkpoints={   # sha256 (LF) of each frozen file after rmp26c; before it, rmp23's declared state of the Free Power schedule package and rmp26b's of the shadow suite
+        _rmp26c.FREE_REL: "2e27440704349047e2d6c46bb537477250f7bf4d4e4538d80261ad8feb9b2f20",
+        _rmp26c.SHTEST_REL: "20ca60042a939abfa8158471808952d26790e8756c9fb75d3e71c859d4ed932e",
+        _rmp26c.EVALTEST_REL: "8e50e00db70bda4a087e994050962e84a476b4fbbe010bc99e603c6bd6c97cb3",
+    },
+    # _pex.fingerprint(RMP26C): hashes its parent rmp26b's fingerprint and every declaration above
+    fingerprint="f8c8faeb0b5a99471b71301bd7b0e87ad228cae72f25ea99b8006d6db7801ece",
+    note="the pull request 96 stacked re-seal: the Free Power schedule package gets the automatic booking origin check and the press identity helper (stricter only), the frozen shadow suite's package-surface pin counts that helper and the frozen evaluator suite declares three read-only readers of the schedule result helpers; "
+         "the new automatic-path and night plan packages, the solar coordination modules and their suites are declared as added; the deployment manifest lists the eight new packages and states the 69-file kit (one chain-pinned pair); ZERO firmware, Modbus operation or write; nothing installed",
+)
+# fw25 (pull request 96, the firmware candidate: the Dump loop silent after the recovery latch DUMP-7, the planned stop at a lowered night target D7, the bounded re-raise after a forced decrease RR1; _fw25_scope.py): appended after rmp26c, so its parent is rmp26c.
+# CHAIN-PINNED edit: the firmware YAML only, eight exact pairs over the WHOLE RANGE of the lane (from the merge of pull request 94 to the final firmware text; no count of commits is copied from an older note): two RAM-only globals (gentle_rr_ok_ticks, gentle_rr_step_a), the recovery latch term in the Dump controller's entry
+# and in its two lease-live checks, the clearing of the counter, the stable-margin tracker, the wait for the planned stop and the bounded raise request. The runtime header ecco_r1_runtime.h changed too and is not a chain-pinned artifact (test_fw25_scope_delta.py pins its eight fields and eight constants).
+# ADDED: the five fw25 suites, their three C++ harnesses and the scope module. ZERO Modbus operation, no script, sensor, button, interval, substitution or include is added; nothing is installed.
+FW25 = Entry(
+    id="fw25", pr="FW25", commit="unmerged",
+    reverts=dict(_fw25.PINNED_REVERTERS),
+    checkpoints={FIRMWARE: "b4fcc786493db8b717e37e623c0b41c50d6ee56aa0e90916eda29ad7806ae723"},   # sha256 (LF) of the firmware YAML after fw25
+    deltas={"globals": 2},
+    added_files=_fw25.ADDED_FILES,
+    frozen_reverts=dict(_fw25.FROZEN_REVERTERS),
+    frozen_checkpoints={},
+    # _pex.fingerprint(FW25): hashes its parent rmp26c's fingerprint and every declaration above
+    fingerprint="7b333b556996378517523857702cb62e398fe1e0b3535c4d2fcf6edf1a3d439b",
+    note="the firmware candidate of pull request 96: the Dump loop stays silent while the recovery latch is set (DUMP-7), a lease at a lowered night target waits for the planned stop to be verified (D7) and a raise after a forced decrease needs the proven import margin and at most 20 A (RR1); "
+         "two RAM-only globals; no script, sensor, button, interval, substitution, include or Modbus operation is added or removed; nothing installed",
+)
+POST_EXPORT_ENTRIES: tuple[Entry, ...] = (PEX0, DTGP1, FBRP1, RTCF1, ESB1, WSC1, ACFG1, OVW1, FE1, FPS1, RSV1, DGS1, FSW1, ACS0, OVW2, FCP1, FCP2, FCC1, SMR1, HD1, ACS1, ACU1, ACS1C, ACS1X, OVW3, ISP1, R9, EPC1, EPC2, EPC3, BPD1, PTT1, OVW4, OVW5, ECF1, EPC4, GCL1, GHA1, GCR1, GCL2, GCS1, GAC1, TSR1, TTR1, SGT1, EXC1, CSM1, RRB1, WP2A, RRS1, RSG1, RPN1, WPC1, WPC2, SDP1, INT1, R1FW1, INT2, FIXFW1, FIXFW2, UI3, FIXFW3, FIXFW4, UIFIX, UI4, FIXFW5, FIXFW6, FIXFW7, FIXFW8, HA7, LNK1, UI5E, SUP1, RMP23, RMP26A, RMP26B, RMP26C, FW25)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 

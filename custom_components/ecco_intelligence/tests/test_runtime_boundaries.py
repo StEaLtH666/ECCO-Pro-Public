@@ -22,7 +22,8 @@ vacuous while nothing is present and strict as soon as something is:
       __import__ / exec / eval / compile / vars / globals / locals / setattr / delattr; getattr / hasattr only with a
       constant, allowed attribute name; no dunder object access (__setattr__, __dict__, ...); no string constant equal to a
       banned name
-  [4] banned strings (write and control vocabulary, ACS1 / Free Power / Dump / recovery script names)
+  [4] banned strings (write and control vocabulary, ACS1 / Free Power / Dump / recovery script names, and the two armed
+      schedule helpers that book a Free Power or Dump to Grid session)
   [5] platforms: only sensor and binary_sensor (as modules or packages); no services.yaml / services.py; no hacs.json
       under custom_components/; no compiled or path-hook file (.so / .pyd / .pth / .dll, or a .pyc outside __pycache__)
   [6] file writes (open for writing, write_text / write_bytes, sqlite3.connect, os.replace / rename / remove ...) only
@@ -131,7 +132,9 @@ RT_THIRD_PARTY = frozenset({"voluptuous"})
 RT_REPO = frozenset({"intelligence", "ecco_core", "custom_components"})
 BANNED_STRINGS = ("write_register", "modbus", "esphome.", "supervisor_token", "api/services", "call_service", "mqtt.publish",
                   "ecco_cfg_apply", "ecco_cfg_review", "apply_manual_slot", "write_enable", "start_free_power",
-                  "start_dump_to_grid", "input_text.ecco_cfg_edit_review", "recovery_execute", "fallback_profile_execute")
+                  "start_dump_to_grid", "input_text.ecco_cfg_edit_review", "recovery_execute", "fallback_profile_execute",
+                  # A1 (A10-P): the two armed helpers that book a Free Power or Dump to Grid session. The advisory component may not even name them.
+                  "ecco_free_power_schedule_armed", "ecco_dump_to_grid_schedule_armed")
 PROVENANCE_NAMES = frozenset({"SYNTHETIC_TEST", "SYNTHETIC_EXAMPLE", "CALLER_DECLARATION_UNVERIFIED", "OWNER_RECORD",
                               "Provenance", "ALL_PROVENANCE"})
 # calls that take accept_provenance: at most this many positional arguments (fewer than its position), no * / **
@@ -582,7 +585,7 @@ check("no hacs.json anywhere under custom_components/", not hacs, str(hacs))
 check("_vendor/ exists only in a build output: none is tracked or present in the source tree", not tracked_vendor()
       and not (PKG / "_vendor").exists(), str(tracked_vendor()[:3]))
 check("the suite really ran its rules (the allowlists and banned sets are non-empty)",
-      len(HA_ALLOWED) == 14 and len(BANNED_NAMES) >= 21 and len(BANNED_STRINGS) == 16 and len(RT_STDLIB_ANY) >= 20
+      len(HA_ALLOWED) == 14 and len(BANNED_NAMES) >= 21 and len(BANNED_STRINGS) == 18 and len(RT_STDLIB_ANY) >= 20
       and len(PROVENANCE_NAMES) == 6 and len(ACCEPT_POSITIONAL_LIMIT) == 8)
 _selftest = ast.parse("hass.states.set('a', 1)\ngetattr(hass, 'serv' 'ices')\nCycleInputs(*a)\n"
                       "for _i in ():\n    import homeassistant.core\n")
