@@ -2381,7 +2381,7 @@ RMP26B = Entry(
 RMP26C = Entry(
     id="rmp26c", pr="RMP26C", commit="unmerged",
     reverts=dict(_rmp26c.PINNED_REVERTERS),
-    checkpoints={HA_MANIFEST: "a170930949dafca0eb70f70be6edd16921ec5b9d8cd9e3d31cee701d61113ede"},   # sha256 (LF) of the manifest after rmp26c
+    checkpoints={HA_MANIFEST: "23454bffc002e88fdf4d05caa8932a48dbc97194441883049da1d3f3c2d75a27"},   # sha256 (LF) of the manifest after rmp26c
     deltas={},
     added_files=_rmp26c.ADDED_FILES,
     frozen_reverts=dict(_rmp26c.FROZEN_REVERTERS),
@@ -2391,7 +2391,7 @@ RMP26C = Entry(
         _rmp26c.EVALTEST_REL: "8e50e00db70bda4a087e994050962e84a476b4fbbe010bc99e603c6bd6c97cb3",
     },
     # _pex.fingerprint(RMP26C): hashes its parent rmp26b's fingerprint and every declaration above
-    fingerprint="d78adad18dbf6ad1e564a7899575ed93b8ec6baa5a53621cb236a36f5e61a767",
+    fingerprint="f8c8faeb0b5a99471b71301bd7b0e87ad228cae72f25ea99b8006d6db7801ece",
     note="the pull request 96 stacked re-seal: the Free Power schedule package gets the automatic booking origin check and the press identity helper (stricter only), the frozen shadow suite's package-surface pin counts that helper and the frozen evaluator suite declares three read-only readers of the schedule result helpers; "
          "the new automatic-path and night plan packages, the solar coordination modules and their suites are declared as added; the deployment manifest lists the eight new packages and states the 69-file kit (one chain-pinned pair); ZERO firmware, Modbus operation or write; nothing installed",
 )
@@ -2408,7 +2408,7 @@ FW25 = Entry(
     frozen_reverts=dict(_fw25.FROZEN_REVERTERS),
     frozen_checkpoints={},
     # _pex.fingerprint(FW25): hashes its parent rmp26c's fingerprint and every declaration above
-    fingerprint="c3cf1f0519ba46313a608ed4d222f27db9f13fabd2e2c18d0df291e43bfe46c6",
+    fingerprint="7b333b556996378517523857702cb62e398fe1e0b3535c4d2fcf6edf1a3d439b",
     note="the firmware candidate of pull request 96: the Dump loop stays silent while the recovery latch is set (DUMP-7), a lease at a lowered night target waits for the planned stop to be verified (D7) and a raise after a forced decrease needs the proven import margin and at most 20 A (RR1); "
          "two RAM-only globals; no script, sensor, button, interval, substitution, include or Modbus operation is added or removed; nothing installed",
 )
