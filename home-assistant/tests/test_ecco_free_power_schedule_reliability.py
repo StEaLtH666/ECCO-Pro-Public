@@ -215,14 +215,15 @@ pkg = yaml.safe_load(PKG_TEXT)
 old = yaml.safe_load(OLD_TEXT)
 shape = {k: len(v) for k, v in pkg.items()}
 check("the package keeps its helper, script and automation counts, plus r9's captured-start helper and capture automation "
-      "(1/2/2/1 helpers, 2 scripts, 4 automations, 1 template; before r9: 1/1/2/1, 2, 3, 1)",
-      shape == {"input_boolean": 1, "input_datetime": 2, "input_number": 2, "input_text": 1, "script": 2, "automation": 4,
+      "(1/2/2/1 helpers, 2 scripts, 4 automations, 1 template; before r9: 1/1/2/1, 2, 3, 1; pull request 96 adds ONE input_text helper, the press context: 1/2/2/2)",
+      shape == {"input_boolean": 1, "input_datetime": 2, "input_number": 2, "input_text": 2, "script": 2, "automation": 4,
                 "template": 1}
       and {k: len(v) for k, v in old.items()} == {"input_boolean": 1, "input_datetime": 1, "input_number": 2,
                                                   "input_text": 1, "script": 2, "automation": 3, "template": 1},
       str(shape))
 check("helper definitions, the cancel script and the template sensor's attributes are unchanged",
-      all(pkg[k] == old[k] for k in ("input_boolean", "input_number", "input_text"))
+      all(pkg[k] == old[k] for k in ("input_boolean", "input_number"))
+      and {k: v for k, v in pkg["input_text"].items() if k != "ecco_free_power_start_press_context"} == old["input_text"]   # pull request 96 (E-2): the one added helper is the only difference
       and {k: v for k, v in pkg["input_datetime"].items() if k != "ecco_free_power_ha_start"} == old["input_datetime"]
       and pkg["script"]["ecco_free_power_cancel_schedule"] == old["script"]["ecco_free_power_cancel_schedule"]
       and pkg["template"][0]["sensor"][0]["attributes"] == old["template"][0]["sensor"][0]["attributes"])
@@ -680,7 +681,7 @@ def post_loop(pkg: dict):
 
 
 def alert_step(pkg: dict) -> dict:
-    return start_script(pkg)["sequence"][3]["then"][0]
+    return start_script(pkg)["sequence"][4]["then"][0]   # pull request 96 (E-2): the clearing of the press context is step 3, the alert step is step 4
 
 
 def dump_package(pkg: dict) -> str:
