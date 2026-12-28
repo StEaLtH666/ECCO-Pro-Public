@@ -11,6 +11,7 @@ guard. This suite PARSES the real manifest and the real packages and proves, wit
   [3] who needs whom   the schedule gate reads entities defined by the permission package and the export permission package; the changed Free Power schedule reads the permission and the session package;
                   the lease guard reads the permission and session packages: so they must all be in the list (this is the "install them together" rule, derived from the code and not from a comment)
   [4] the comment the group comment above the eight stanzas states the install-together rule (a text pin, labelled as one)
+  [6] no twice   no helper, script or template entity and no automation id is defined by two packages (the package merge model computes this list and the older suite discards it)
   [5] mutation    take each of the eight out of the list, one at a time: completeness catches every one; closure catches the five that others read (permission, export permission, evidence, sessions, lease
                   guard) and does NOT catch messages, value and night plan (the reason completeness is needed too); a changed destination, method or restart flag and a duplicate stanza are caught
 
@@ -215,6 +216,30 @@ for key, newval in (("destination", "/config/packages/other_name.yaml"), ("metho
     check(f"mutant caught: the permission stanza's {key} changed", bool(completeness(mut)), str(completeness(mut)[:2]))
 mut = copy.deepcopy(STANZAS) + [{"source": "home-assistant/packages/ecco_tou_schedule.yaml", "destination": "/config/packages/ecco_tou_schedule.yaml", "method": "ssh_file_copy", "restart_required": True}]
 check("mutant caught: the TOU package listed after all (it is installed by its own route)", bool(completeness(mut)), str(completeness(mut)[:2]))
+
+print("[6] no definition twice (the package merge model of test_ha_package_merge_safe.py computes the duplicates and throws the list away)")
+AUTO_IDS: dict[str, list[str]] = {}
+for _n in TRACKED:
+    _doc = yaml.load((PKG_DIR / _n).read_text(encoding="utf-8"), Loader=TolerantLoader) or {}
+    _a = _doc.get("automation") or []
+    for _x in ([_a] if isinstance(_a, dict) else _a):
+        if isinstance(_x, dict) and _x.get("id"):
+            AUTO_IDS.setdefault(str(_x["id"]), []).append(_n)
+
+
+def duplicates(defs: dict[str, set[str]]) -> dict[str, list[str]]:
+    seen: dict[str, list[str]] = {}
+    for pkg_name, ents in defs.items():
+        for e in ents:
+            seen.setdefault(e, []).append(pkg_name)
+    return {e: v for e, v in seen.items() if len(v) > 1}
+
+
+check("no helper, script or template entity is defined by two packages (643 entities at the time of writing)", duplicates(DEFS) == {} and sum(len(v) for v in DEFS.values()) >= 600, str(list(duplicates(DEFS))[:3]))
+check("no automation id is used by two packages (101 ids at the time of writing)", all(len(v) == 1 for v in AUTO_IDS.values()) and len(AUTO_IDS) >= 100, str([k for k, v in AUTO_IDS.items() if len(v) > 1][:3]))
+mut_defs = {k: set(v) for k, v in DEFS.items()}
+mut_defs["ecco_night_plan.yaml"].add(sorted(DEFS["ecco_auto_permission.yaml"])[0])
+check("mutant caught: an entity of the permission package defined in a second package is reported", len(duplicates(mut_defs)) == 1, str(duplicates(mut_defs)))
 
 print("")
 if FAILURES:
