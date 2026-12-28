@@ -155,12 +155,22 @@ GHOST_KIT_SUMS = {"nosha": "ec9f31955ef635e8bf3f02c690f26b86cfecb5982f5b49779608
 # deliberate edit of the pins.
 STACKED_KIT_SUMS = {"nosha": "c0a22729441156ead482d5d03ac566146f281309d27297c10e65bbc598fba64b",
                     "fixed": "4e3cb4bb6a4dc152eb56861734dbe64a0934732fcb30ae3be1dcef44dcb98208"}
-# Re-pinned for the ramp23 integration (six lanes merged onto the v1 release candidate): the kit builds 38 vendored modules and 21
-# integration files (61 files). V1_ADDED_FILES below is unchanged, so the documents are still checked against the kit without those
-# three files (36 vendored modules, 20 integration files, 58 files).
-V1_KIT_SUMS = {"nosha": "994eacaf3f80c2270425827bbebabcc6bd954f197c996900a57621b0224ab5bf",
-               "fixed": "7641b3397f5507bcdb35cdba4e75cf53445295f5e05c00cbeffc595c3cfdc8cc"}
-V1_ADDED_FILES = ("_vendor/intelligence/solar_input.py", "_vendor/intelligence/advice_vs_ran.py", "runtime/scoring_link.py")
+# Re-pinned for the ramp23 integration (six lanes merged onto the v1 release candidate): the kit built 38 vendored modules and 21
+# integration files (61 files); the documents were still checked against the kit without the three v1 files (36 vendored modules,
+# 20 integration files, 58 files).
+# Re-pinned again for pull request 96 (the automatic path and the solar coordination, stacked on pull request 95, 28 Dec 2026): the kit now
+# builds 43 vendored modules and 24 integration files (69 files). Pull request 96 adds eight files to it (five vendored modules: night_plan,
+# solar_record, solar_trust, surplus, would_dump; three integration files: runtime/plan_link.py, runtime/solar_coord.py, runtime/solar_feed.py)
+# and changes sources. V1_ADDED_FILES names all eleven files that are not in the kit the documents describe, so the documents are still checked
+# against the kit without them (36 vendored modules, 20 integration files, 58 files). The two sums below are the two reference builds of the
+# tree, printed by a script from the real build tool, never typed by hand.
+V1_KIT_SUMS = {"nosha": "961f3bd3de138fd4f4ec5c02debe150556d15674f1e4c73aeb8c45931b8995d7",
+               "fixed": "a538af815acc7ad02313779b9ca7e62a8907d71ab6ae11d931862b2940f80d04"}
+V1_ADDED_FILES = ("_vendor/intelligence/solar_input.py", "_vendor/intelligence/advice_vs_ran.py", "runtime/scoring_link.py",
+                  # pull request 96 (28 Dec 2026): five vendored modules and three integration files
+                  "_vendor/intelligence/night_plan.py", "_vendor/intelligence/solar_record.py", "_vendor/intelligence/solar_trust.py",
+                  "_vendor/intelligence/surplus.py", "_vendor/intelligence/would_dump.py",
+                  "runtime/plan_link.py", "runtime/solar_coord.py", "runtime/solar_feed.py")
 BASE_GATES_SHA = "659239f3cca7393d3e82b779a504075c9b6291403195923757712016f591305b"  # runtime/gates.py in the Ghost kit (and the merged base's)
 OPEN_AT_WRITING = ("P4", "P5", "P7")
 CLOSED_AT_WRITING = ("P1", "P2", "P3", "P6", "P8", "P9")
