@@ -251,7 +251,7 @@ The 11 kW import limit is no longer a compile-time constant. The owner's supply 
 - **Not wired by this change:** no Home Assistant package (at 63 A nothing in Home Assistant changes; the follow-up at the upgrade is a separate change) and the optional live-match hold.
 - **The upgrade path now is:** one setting (`Supply Limit Write Enable`, then `Supply Limit`), a supervised test at the new value, then the Home Assistant follow-up. No firmware flash.
 
-## The fw25 firmware candidate: its declared scope delta (chain entry `fw25`, to be written by the integration stage; pinned by `registry/tests/test_fw25_scope_delta.py`)
+## The fw25 firmware candidate: its declared scope delta (chain entry `fw25`, parent `rmp26c`, in `registry/tests/_scope_chain.py`; pinned by `registry/tests/test_fw25_scope_delta.py`)
 
 The candidate (the Dump loop silent after the recovery latch, DUMP-7; the planned stop at a lowered night target, D7; the bounded re-raise after a forced decrease, RR1) changes the firmware YAML and `firmware/include/ecco_r1_runtime.h` only.
 Its chain entry covers the whole range of the lane, from the merge of pull request 94 to the final firmware text: the eight commits of the lane, the three residual commits (FW-R10, FW-R11 and FW-R12: eleven up to there) and every later commit that edits the firmware YAML or `ecco_r1_runtime.h` (the minors of the independent review of pull request 96). The entry names that range and never copies a count from an older note (an earlier text of this section counted eight commits in all: that was true only before the residual commits).
