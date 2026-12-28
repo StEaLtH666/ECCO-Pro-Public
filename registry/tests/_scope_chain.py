@@ -2373,7 +2373,7 @@ RMP26B = Entry(
     note="the pull request 95 core re-seal for the text round: comment lines of the manifest (final inverter wording of the alarms and the dongle-lost notice, the readiness-lost quiet rule as it now is, the word recovery mode) and two sentences "
          "(the drift_export status text and its reason-code step say that the export mode is ECCO's own setting, not a box on the inverter screen); wording only, no frozen logic changed; ZERO firmware, Modbus operation or write; nothing installed",
 )
-# rmp26c (pull request 96 stacked on pull request 95, the honest re-seal of the stacked tree of 27 Dec 2026; _rmp26c_scope.py): appended at the end of the chain, so its parent is rmp26b. CHAIN-PINNED edit: none (the firmware YAML is the entry fw25's).
+# rmp26c (pull request 96 stacked on pull request 95, the honest re-seal of the stacked tree of 27 Dec 2026; _rmp26c_scope.py): appended at the end of the chain, so its parent is rmp26b. CHAIN-PINNED edit: deployment/ha-manifest.yaml, ONE exact pair (28 Dec 2026, the manifest re-seal: the deploy list gains the eight pull request 96 packages, which the schedule gate it already names needs, and its kit comment says the 69 files the kit tool builds; the firmware YAML is the entry fw25's).
 # THREE FROZEN edits (PEX): the Free Power schedule package (the automatic booking arranger's origin check and the press identity: one comment block, one new helper input_text.ecco_free_power_start_press_context, one more press term and one clearing of the helper; stricter only),
 # ONE line of the frozen suite home-assistant/tests/test_ecco_shadow_check_ux.py (its package-surface pin counts the new helper: input_text 2 in the Free Power schedule package, still an exact count)
 # and ONE declaration of the frozen suite registry/tests/test_failback_shadow_evaluator.py (its Z11 proof lists the declared read-only readers of the schedule result helpers: the three automatic-path packages that read them join). ADDED: the new automatic-path packages (evidence, messages, permission, sessions,
@@ -2381,7 +2381,7 @@ RMP26B = Entry(
 RMP26C = Entry(
     id="rmp26c", pr="RMP26C", commit="unmerged",
     reverts=dict(_rmp26c.PINNED_REVERTERS),
-    checkpoints={},
+    checkpoints={HA_MANIFEST: "817d1fc60d8c6a97c3ad5599f2ac5e415d3ee70409f9b84cdbe23daeb6df2f96"},   # sha256 (LF) of the manifest after rmp26c
     deltas={},
     added_files=_rmp26c.ADDED_FILES,
     frozen_reverts=dict(_rmp26c.FROZEN_REVERTERS),
@@ -2391,9 +2391,9 @@ RMP26C = Entry(
         _rmp26c.EVALTEST_REL: "8e50e00db70bda4a087e994050962e84a476b4fbbe010bc99e603c6bd6c97cb3",
     },
     # _pex.fingerprint(RMP26C): hashes its parent rmp26b's fingerprint and every declaration above
-    fingerprint="5341f462a00b9eb73e90175ab205a8683f7da9fe3e0ce1836fb6e16fb803beaf",
+    fingerprint="1e73903b8fe702242caad25b476a6fbd3a7c8a9fdd0dfa34f42dda12d15ed40f",
     note="the pull request 96 stacked re-seal: the Free Power schedule package gets the automatic booking origin check and the press identity helper (stricter only), the frozen shadow suite's package-surface pin counts that helper and the frozen evaluator suite declares three read-only readers of the schedule result helpers; "
-         "the new automatic-path and night plan packages, the solar coordination modules and their suites are declared as added; ZERO firmware, Modbus operation or write; nothing installed",
+         "the new automatic-path and night plan packages, the solar coordination modules and their suites are declared as added; the deployment manifest lists the eight new packages and states the 69-file kit (one chain-pinned pair); ZERO firmware, Modbus operation or write; nothing installed",
 )
 # fw25 (pull request 96, the firmware candidate: the Dump loop silent after the recovery latch DUMP-7, the planned stop at a lowered night target D7, the bounded re-raise after a forced decrease RR1; _fw25_scope.py): appended after rmp26c, so its parent is rmp26c.
 # CHAIN-PINNED edit: the firmware YAML only, eight exact pairs over the WHOLE RANGE of the lane (from the merge of pull request 94 to the final firmware text; no count of commits is copied from an older note): two RAM-only globals (gentle_rr_ok_ticks, gentle_rr_step_a), the recovery latch term in the Dump controller's entry
@@ -2408,7 +2408,7 @@ FW25 = Entry(
     frozen_reverts=dict(_fw25.FROZEN_REVERTERS),
     frozen_checkpoints={},
     # _pex.fingerprint(FW25): hashes its parent rmp26c's fingerprint and every declaration above
-    fingerprint="767542c0d2d3dfe231febf6128c659dfc6d6a561bc311bd6cb36616327e17dd6",
+    fingerprint="be816e1db60260d03101cc41ac9e43eb034cce659bd814eb72226405d15a72b3",
     note="the firmware candidate of pull request 96: the Dump loop stays silent while the recovery latch is set (DUMP-7), a lease at a lowered night target waits for the planned stop to be verified (D7) and a raise after a forced decrease needs the proven import margin and at most 20 A (RR1); "
          "two RAM-only globals; no script, sensor, button, interval, substitution, include or Modbus operation is added or removed; nothing installed",
 )
