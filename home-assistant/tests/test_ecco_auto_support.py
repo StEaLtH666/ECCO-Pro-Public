@@ -478,3 +478,12 @@ def mutants(text: str, edits: list[tuple[str, str, str]]) -> list[tuple[str, dic
 if __name__ == "__main__":
     print("test_ecco_auto_support.py is a support module for the test_ecco_auto_*.py suites; it holds no checks.")
     sys.exit(0)
+
+
+# This module is not a suite and holds no checks, but CI and the exit-code proof (registry/tests/test_offline_suite_exit_codes.py) read every test_*.py file.
+# So it ends like every suite: a failure recorded at import time (none is) would exit non-zero. Run directly, it exits 0.
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in the automatic path support:")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)

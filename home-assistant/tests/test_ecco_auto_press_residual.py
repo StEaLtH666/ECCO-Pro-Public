@@ -45,7 +45,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import OWNER, S, check, call, new_world, run  # noqa: E402
+from test_ecco_auto_support import OWNER, S, call, new_world, run  # noqa: E402
+
+
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAILURES.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 GUARD_TEXT, GUARD = T.load_pkg("ecco_lease_guard_auto.yaml")
 PERM_TEXT, PERM = T.load_pkg("ecco_auto_permission.yaml")
@@ -2663,4 +2674,10 @@ def old_model_battery() -> list[str]:
 
 check("the model matters: with the buttons returning before the lease flag (buttons_late ignored), a guard without the tick retry still ends the run, so the late-return case is what catches it", old_model_battery() == ["passes"], "")
 
-T.finish("the residual findings of the proof-based identity (FPD-20 to FPD-24)")
+print("")
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in the residual findings of the proof-based identity (FPD-20 to FPD-24):")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)
+print("all the residual findings of the proof-based identity (FPD-20 to FPD-24) checks passed")

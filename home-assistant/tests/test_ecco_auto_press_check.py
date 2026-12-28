@@ -26,7 +26,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import OWNER, S, check, call, run, walk  # noqa: E402
+from test_ecco_auto_support import OWNER, S, call, run, walk  # noqa: E402
+
+
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAILURES.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 FPS_TEXT, FPS = T.load_pkg("ecco_free_power_schedule.yaml")
 DUMP_TEXT, _DUMP = T.load_pkg("ecco_dump_to_grid_schedule.yaml")
@@ -319,4 +330,10 @@ for label, old, new in MM:
     got = battery(FPS_TEXT.replace(old, new))
     check(f"mutant caught: {label}", bool(got), "the whole battery passed")
 
-T.finish("the press-time check of an automatic booking")
+print("")
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in the press-time check of an automatic booking:")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)
+print("all the press-time check of an automatic booking checks passed")

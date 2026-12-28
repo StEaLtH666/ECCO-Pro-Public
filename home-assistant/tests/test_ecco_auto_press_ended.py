@@ -38,7 +38,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import OWNER, S, check, call, new_world, run  # noqa: E402
+from test_ecco_auto_support import OWNER, S, call, new_world, run  # noqa: E402
+
+
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAILURES.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 GUARD_TEXT, GUARD = T.load_pkg("ecco_lease_guard_auto.yaml")
 PERM_TEXT, PERM = T.load_pkg("ecco_auto_permission.yaml")
@@ -1108,4 +1119,10 @@ if RUN_MUT:
             got = battery(perm=pk_, cases=cases)
             check(f"permission mutant caught: {label}", bool(got), "the battery passed")
 
-T.finish("one booking, one run (RSF7-1, RSF7-2, RSF7-3, RSF8-1, RSF8-2)")
+print("")
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in one booking, one run (RSF7-1, RSF7-2, RSF7-3, RSF8-1, RSF8-2):")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)
+print("all one booking, one run (RSF7-1, RSF7-2, RSF7-3, RSF8-1, RSF8-2) checks passed")

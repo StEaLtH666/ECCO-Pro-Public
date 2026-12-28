@@ -24,7 +24,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import ROOT, OWNER, S, check, call, new_world, run, walk  # noqa: E402
+from test_ecco_auto_support import ROOT, OWNER, S, call, new_world, run, walk  # noqa: E402
+
+
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAILURES.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 import ecco_site_render as render  # noqa: E402
 
@@ -725,4 +736,10 @@ for label, mm in T.mutants(MSG_TEXT, MM):
     got = battery(mm)
     check(f"mutant caught: {label}", bool(got), "the whole battery passed")
 
-T.finish("the automatic path messages")
+print("")
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in the automatic path messages:")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)
+print("all the automatic path messages checks passed")

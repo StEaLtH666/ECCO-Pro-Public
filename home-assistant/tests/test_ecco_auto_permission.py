@@ -22,7 +22,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import ROOT, OWNER, OTHER, S, check, call, new_world, run, seed_dongle, walk  # noqa: E402
+from test_ecco_auto_support import ROOT, OWNER, OTHER, S, call, new_world, run, seed_dongle, walk  # noqa: E402
+
+
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAILURES.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 import ecco_site_render as render  # noqa: E402
 
@@ -802,4 +813,10 @@ for label, gk in T.mutants(GATE_TEXT, GM):
     got = battery(PKG, gk)
     check(f"gate mutant caught: {label}", bool(got), "the whole battery passed")
 
-T.finish("the standing permission")
+print("")
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in the standing permission:")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)
+print("all the standing permission checks passed")

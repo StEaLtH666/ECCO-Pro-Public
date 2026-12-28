@@ -29,7 +29,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import OWNER, S, check, call, new_world, run  # noqa: E402
+from test_ecco_auto_support import OWNER, S, call, new_world, run  # noqa: E402
+
+
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAILURES.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 _G, GUARD = T.load_pkg("ecco_lease_guard_auto.yaml")
 GUARD_TEXT = _G
@@ -948,4 +959,10 @@ for label, mk in T.mutants(MSG_TEXT, MM):
     got = msg_battery(mk)
     check(f"messages mutant caught: {label}", bool(got), "the whole battery passed")
 
-T.finish("the proof-based identity of an automatic run")
+print("")
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in the proof-based identity of an automatic run:")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)
+print("all the proof-based identity of an automatic run checks passed")

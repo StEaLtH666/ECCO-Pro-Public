@@ -26,7 +26,18 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import ROOT, OWNER, OTHER, S, check, call, new_world, run, walk  # noqa: E402
+from test_ecco_auto_support import ROOT, OWNER, OTHER, S, call, new_world, run, walk  # noqa: E402
+
+
+FAILURES: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    if ok:
+        print(f"  PASS  {name}")
+    else:
+        FAILURES.append(name)
+        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
 
 import _ha_dump_sim as D  # noqa: E402
 import ecco_site_render as render  # noqa: E402
@@ -589,4 +600,10 @@ for label, gk in T.mutants(GATE_TEXT, GM):
     got = gate_battery(gk)
     check(f"gate mutant caught: {label}", bool(got), "the battery passed")
 
-T.finish("the export permission")
+print("")
+if FAILURES:
+    print(f"{len(FAILURES)} check(s) FAILED in the export permission:")
+    for failure in FAILURES:
+        print("  -", failure)
+    sys.exit(1)
+print("all the export permission checks passed")
