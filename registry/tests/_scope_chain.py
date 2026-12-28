@@ -2391,7 +2391,7 @@ RMP26C = Entry(
         _rmp26c.EVALTEST_REL: "8e50e00db70bda4a087e994050962e84a476b4fbbe010bc99e603c6bd6c97cb3",
     },
     # _pex.fingerprint(RMP26C): hashes its parent rmp26b's fingerprint and every declaration above
-    fingerprint="1e73903b8fe702242caad25b476a6fbd3a7c8a9fdd0dfa34f42dda12d15ed40f",
+    fingerprint="e33e0b82630b904803e7b558970572cad14834a28b29c66103f465b98c174846",
     note="the pull request 96 stacked re-seal: the Free Power schedule package gets the automatic booking origin check and the press identity helper (stricter only), the frozen shadow suite's package-surface pin counts that helper and the frozen evaluator suite declares three read-only readers of the schedule result helpers; "
          "the new automatic-path and night plan packages, the solar coordination modules and their suites are declared as added; the deployment manifest lists the eight new packages and states the 69-file kit (one chain-pinned pair); ZERO firmware, Modbus operation or write; nothing installed",
 )
@@ -2408,7 +2408,7 @@ FW25 = Entry(
     frozen_reverts=dict(_fw25.FROZEN_REVERTERS),
     frozen_checkpoints={},
     # _pex.fingerprint(FW25): hashes its parent rmp26c's fingerprint and every declaration above
-    fingerprint="be816e1db60260d03101cc41ac9e43eb034cce659bd814eb72226405d15a72b3",
+    fingerprint="95f32d53eb28cc7c752fff7c4a16cb53ee13d1d9ca3076569f63f8822781ae1e",
     note="the firmware candidate of pull request 96: the Dump loop stays silent while the recovery latch is set (DUMP-7), a lease at a lowered night target waits for the planned stop to be verified (D7) and a raise after a forced decrease needs the proven import margin and at most 20 A (RR1); "
          "two RAM-only globals; no script, sensor, button, interval, substitution, include or Modbus operation is added or removed; nothing installed",
 )

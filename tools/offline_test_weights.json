@@ -15,7 +15,6 @@
     "home-assistant/tests/test_ecco_auto_press_proof.py": 930,
     "home-assistant/tests/test_ecco_auto_press_residual.py": 680,
     "home-assistant/tests/test_ecco_auto_sessions.py": 350,
-    "home-assistant/tests/test_ecco_auto_support.py": 1,
     "home-assistant/tests/test_ecco_auto_value.py": 2,
     "home-assistant/tests/test_ecco_battery_runtime.py": 30,
     "home-assistant/tests/test_ecco_canonical_parity_telemetry.py": 1,

@@ -1,7 +1,7 @@
 """Offline suite for the standing permission package (home-assistant/packages/ecco_auto_permission.yaml) and its wiring into the schedule gate: work item A7, rule A10-P, gates G01, G23 and G25.
 
 The package can only turn things off. It holds the owner's standing permission for Free Power (give by two taps, off, resume, expiry, ledger, restart rule) and the ORIGIN record of every armed booking. Automatic Dump
-to Grid is parked. This suite runs the REAL package YAMLs on the FPS1 interpreter (_ha_script_sim.py, unchanged; test_ecco_auto_support.py adds a state-trigger user context and `not_from`, in this process only):
+to Grid is parked. This suite runs the REAL package YAMLs on the FPS1 interpreter (_ha_script_sim.py, unchanged; _ecco_auto_support.py adds a state-trigger user context and `not_from`, in this process only):
 
   [0] static     shape, the only services, who may write what, no `initial`, ASCII / LF, the Dump parked, the header, the site render
   [1] propose    owner only; every limit refused when missing, not a number, out of range or contradictory; evidence must be LEFT_ALONE; the power never above the proven power; Dump parked
@@ -21,8 +21,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import ROOT, OWNER, OTHER, S, call, new_world, run, seed_dongle, walk  # noqa: E402
+import _ecco_auto_support as T  # noqa: E402
+from _ecco_auto_support import ROOT, OWNER, OTHER, S, call, new_world, run, seed_dongle, walk  # noqa: E402
 
 
 FAILURES: list[str] = []

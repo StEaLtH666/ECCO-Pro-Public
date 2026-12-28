@@ -1,7 +1,7 @@
 """Offline suite for the automatic path evidence package (home-assistant/packages/ecco_auto_evidence.yaml): work item A2, gates G02 and G24.
 
 The package keeps the RUN RECORD and the EVIDENCE STATE of Free Power and Dump to Grid, tied to the dongle's firmware, the proven power and (Dump) the export figure. It only records and
-reports. This suite runs the REAL package YAML on the FPS1 interpreter (_ha_script_sim.py, unchanged; test_ecco_auto_support.py adds nothing to it):
+reports. This suite runs the REAL package YAML on the FPS1 interpreter (_ha_script_sim.py, unchanged; _ecco_auto_support.py adds nothing to it):
 
   [0] static     shape, the only services, the only helpers written, no `initial`, ASCII / LF, every dongle entity read exists in the firmware, the site render
   [1] fresh      a fresh install reads NONE for both functions, power 0, in plain words; earlier runs do not count (nothing is seeded)
@@ -22,8 +22,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import ROOT, OWNER, OTHER, S, call, new_world, run, seed_dongle, walk  # noqa: E402
+import _ecco_auto_support as T  # noqa: E402
+from _ecco_auto_support import ROOT, OWNER, OTHER, S, call, new_world, run, seed_dongle, walk  # noqa: E402
 
 
 FAILURES: list[str] = []

@@ -1,4 +1,4 @@
-"""Shared support for the test_ecco_auto_*.py suites (automatic Free Power and Dump to Grid path, work items A2 to A9). NOT a suite: it holds no checks.
+"""Shared support for the test_ecco_auto_*.py suites (automatic Free Power and Dump to Grid path, work items A2 to A9). NOT a suite: it holds no checks. Its name does not start with test_ on purpose, so that nothing runs it as a suite: it used to end like one, with a failure tail that could never act (nothing is ever recorded here; every suite keeps its own list of failures and its own check function and ends with its own exit tail).
 
 It builds ONE virtual Home Assistant on the FPS1 interpreter (_ha_script_sim.py, used unchanged) that runs the REAL package YAML of the automatic path (and, for the
 end-to-end suites, the real schedule packages). It adds nothing to the shared simulators: everything extra (the few template filters those packages use that the
@@ -24,28 +24,9 @@ import _ha_script_sim as S  # noqa: E402
 import _wp5_sim as W  # noqa: E402,F401  (installs the time_pattern and template-state-trigger shims; this suite family needs both)
 
 PKGS = ROOT / "home-assistant" / "packages"
-FAILURES: list[str] = []
 OWNER = "owner-user-0001"
 OTHER = "tool-user-0002"
 START = "2026-12-28 10:00:00"
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    if ok:
-        print(f"  PASS  {name}")
-    else:
-        FAILURES.append(name)
-        print(f"  FAIL  {name}" + (f" - {detail}" if detail else ""))
-
-
-def finish(label: str) -> None:
-    print("")
-    if FAILURES:
-        print(f"{len(FAILURES)} check(s) FAILED in {label}:")
-        for f in FAILURES:
-            print("  -", f)
-        sys.exit(1)
-    print(f"all {label} checks passed")
 
 
 class UniqueKeyLoader(yaml.SafeLoader):
@@ -473,17 +454,3 @@ def mutants(text: str, edits: list[tuple[str, str, str]]) -> list[tuple[str, dic
         assert text.count(old) == 1, f"mutant {label!r}: the old text occurs {text.count(old)} times"
         out.append((label, load_text(text.replace(old, new))))
     return out
-
-
-if __name__ == "__main__":
-    print("test_ecco_auto_support.py is a support module for the test_ecco_auto_*.py suites; it holds no checks.")
-    sys.exit(0)
-
-
-# This module is not a suite and holds no checks, but CI and the exit-code proof (registry/tests/test_offline_suite_exit_codes.py) read every test_*.py file.
-# So it ends like every suite: a failure recorded at import time (none is) would exit non-zero. Run directly, it exits 0.
-if FAILURES:
-    print(f"{len(FAILURES)} check(s) FAILED in the automatic path support:")
-    for failure in FAILURES:
-        print("  -", failure)
-    sys.exit(1)

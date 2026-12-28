@@ -1,6 +1,6 @@
 """Offline suite for ONE BOOKING, ONE RUN (round 12 of the guard of automatic Free Power runs, 27 Dec 2026; decisions F-1 and F-2 of OPEN_F_96, review findings RSF7-1, RSF7-2 and RSF7-3 of the independent
 re-check of 9d801420): home-assistant/packages/ecco_lease_guard_auto.yaml (the guard, its press note and its clearing automation), ecco_auto_permission.yaml (the Off answer) and, end to end, the real
-start script, gate, sessions, evidence and messages packages in the simulator of the residual suite (test_ecco_auto_support.py).
+start script, gate, sessions, evidence and messages packages in the simulator of the residual suite (_ecco_auto_support.py).
 
 WHAT THE RE-CHECK FOUND (each chain below was reproduced with the real packages FIRST; the cases fail against the guard of 9d801420):
   RSF7-1  ECCO's own run is marked STARTED. It ends while Home Assistant restarts (the dongle is back before the automations run, so no off change is ever seen) and the booking keeps saying STARTED.
@@ -37,8 +37,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import OWNER, S, call, new_world, run  # noqa: E402
+import _ecco_auto_support as T  # noqa: E402
+from _ecco_auto_support import OWNER, S, call, new_world, run  # noqa: E402
 
 
 FAILURES: list[str] = []

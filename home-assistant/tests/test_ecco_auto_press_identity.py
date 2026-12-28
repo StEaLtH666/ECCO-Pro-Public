@@ -29,8 +29,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import test_ecco_auto_support as T  # noqa: E402
-from test_ecco_auto_support import OWNER, S, call, new_world, run, walk  # noqa: E402
+import _ecco_auto_support as T  # noqa: E402
+from _ecco_auto_support import OWNER, S, call, new_world, run, walk  # noqa: E402
 
 
 FAILURES: list[str] = []
