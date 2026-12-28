@@ -275,10 +275,11 @@ LEDGER = {   # file -> exact number of calls of each _pex function
     "registry/tests/test_pub0_transition.py": {"as_of_pub0": 2},
     "registry/tests/test_fallback_recovery_dashboard.py": {"as_of_pub0": 4, "post_export_added": 1},   # esb1: +1 as_of_pub0 (the Energy Actions folder pin); acfg1: +1 ([10], the pub0-era manifest); ovw1: +1 post_export_added (the folder pin skips added files)
     "home-assistant/tests/test_ecco_fallback_packages.py": {"as_of_pub0": 5, "post_export_added": 1},   # esb1: +1 as_of_pub0 (the Energy Actions folder pin); ovw1: +1 post_export_added (the folder pin skips added files)
-    "home-assistant/tests/test_ecco_shadow_check_ux.py": {"as_of_pub0": 3, "post_export_added": 2},   # esb1: +1 as_of_pub0 (the folder pin); ovw1: +1 post_export_added (the folder pin skips added files)
+    "home-assistant/tests/test_ecco_shadow_check_ux.py": {"as_of_pub0": 4, "post_export_added": 2},   # esb1: +1 as_of_pub0 (the folder pin); ovw1: +1 post_export_added (the folder pin skips added files); rmp26b: +1 as_of_pub0 (the FB-B3 subline pin reads the status package as of pub0)
     "registry/tests/test_lic0_transition.py": {"as_of_pub0": 1, "post_export_added": 1},   # esb1: the lic0-era card files; ovw1: [3] skips the added files
     "registry/tests/_esb1_scope.py": {"as_of_pub0": 3},   # esb1's exact hunks QUOTE the three routing lines (data, not calls)
     "registry/tests/test_esb1_transition.py": {"read": 1, "as_of": 1, "historical_chain_sha": 1, "post_export_added": 1},   # esb1's own proofs; ovw1: [2] skips the added files
+    "registry/tests/_rmp26b_scope.py": {"as_of_pub0": 1},   # rmp26b's exact pair QUOTES the as_of_pub0 read of the shadow suite (data, not a call)
     "registry/tests/_acfg1_scope.py": {"as_of_pub0": 1},  # acfg1's exact hunk QUOTES the [10] routing line (data, not a call)
     "registry/tests/_ovw1_scope.py": {"post_export_added": 3},   # ovw1's exact hunks QUOTE the three routing lines (data, not calls)
     "registry/tests/test_ovw1_transition.py": {"read": 3, "as_of": 1, "fingerprint": 1, "record": 1, "historical_chain_sha": 1, "checkpoint": 1,

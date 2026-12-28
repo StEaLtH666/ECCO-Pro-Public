@@ -238,6 +238,11 @@ export const cardCss = css`
   .ecco-geek-codes {
     margin-top: var(--ecco-s-2);
   }
+  /* the Tonight list: the one divider where the date changes at midnight, and the small word of who acts */
+  .ecco-step--divider .ecco-step__detail {
+    font-weight: var(--ecco-fw-strong);
+    color: var(--ecco-text-2);
+  }
 `;
 
 export const strategyStyles = [unsafeCSS(ECCO_TOKENS_CSS), unsafeCSS(ECCO_COMPONENTS_CSS), cardCss];

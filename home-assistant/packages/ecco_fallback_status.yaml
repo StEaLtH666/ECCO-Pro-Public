@@ -237,7 +237,7 @@ template:
             {%- elif c == 'invalidated' -%}The saved profile was invalidated and will not be used. Review and save a new known-good profile.
             {%- elif c == 'lease_restoring' -%}Waiting for {{ names.get(ns.rf, 'a temporary operation') }} to finish restoring.{{ hz }}
             {%- elif c == 'live_out_of_domain' -%}Current inverter settings are outside what Fallback V1 supports ({{ ew.split(',')[0].split('+')[0] }}). Saving and restoring are both unavailable.
-            {%- elif c == 'drift_export' -%}Export mode is Allow Export; your saved profile uses Zero Export. This setting cannot be saved as a fallback - change it back in Manual Controls.
+            {%- elif c == 'drift_export' -%}Export mode is Allow Export; your saved profile uses Zero Export. This setting cannot be saved as a fallback - change it back in Manual Controls (ECCO's own export setting, not a box on the inverter screen).
             {%- elif c == 'drift_context' -%}Slot times or context changed since the profile was saved. Review and save again, or put them back.
             {%- elif c == 'drift_values' -%}Live settings differ from the saved profile in {{ ns.n }} {{ 'place' if ns.n == 1 else 'places' }}. Review and save if the change was intended.
             {%- elif c == 'match' -%}Live inverter settings match the saved profile.

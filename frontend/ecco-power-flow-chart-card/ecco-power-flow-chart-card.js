@@ -439,12 +439,13 @@ export function niceDomain(min, max, count = 5, floor = null) {
 export function fmtPower(w) {
   if (w === null || w === undefined || !Number.isFinite(w)) return 'no data';
   const a = Math.abs(w);
-  return a >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`;
+  return a >= 1000 ? `${(w / 1000).toFixed(1)} kW` : `${Math.round(w)} W`;   // the same rounding as the chips and every other card: kW to one decimal, watts below 1,000 (UI_SPEC I10)
 }
 export function fmtEnergy(v, unit = 'kWh') {
   if (v === null || v === undefined || !Number.isFinite(v)) return 'no data';
   const a = Math.abs(v);
-  return `${a >= 100 ? v.toFixed(0) : a >= 10 ? v.toFixed(1) : v.toFixed(2)} ${unit}`;
+  const t = v.toFixed(1);   // energy to 0.1 everywhere (the Strategy and Weather cards print the same figure the same way)
+  return `${t === '-0.0' ? '0.0' : t} ${unit}`;
 }
 
 // Plot widths (px) under which the x axis labels are thinned (see xTicks); a 3 hourly "HH:00" label needs about 50 px of room.

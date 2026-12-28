@@ -35,11 +35,13 @@ export const DECK = {
   plannedHeadline: "Export starts {when}: {kw} down to {stop}, up to {dur}.",
   plannedDetail: "Starts in {t}.",
   plannedStarting: "Starting now.",
-  runningHeadline: "Exporting {kw}. Battery {level}, stops at {stop}. {left} left.",
-  runningHeadlineNoTarget: "Exporting. Battery {level}, stops at {stop}. {left} left.",
+  runningHeadline: "Exporting {kw}. Battery {level}, stops at {stop}. {left} left, ends {end}.",
+  runningHeadlineNoTarget: "Exporting. Battery {level}, stops at {stop}. {left} left, ends {end}.",
   // K1 (F5): the same two sentences without the time-left clause, used while the time left is not known (it used to print "-- left.")
   runningHeadlineNoLeft: "Exporting {kw}. Battery {level}, stops at {stop}.",
   runningHeadlineNoTargetNoLeft: "Exporting. Battery {level}, stops at {stop}.",
+  /** The end time has passed (no time left to count): the same sentences say when it was due, as the Free Power headline does. Not said when no end time is known. */
+  runningLate: "It was due to end at {end}.",
   runningDetail: "Your original settings are saved and will be put back at the end.",
   runningActual: "Actual export {kw} (meter reading).",
   runningTargetMissing: "The export target is not reported.",

@@ -45,6 +45,15 @@ APPROVED = {
     "ALR_BRIDGE_LOST": ("CRITICAL", "The alert bridge stopped reporting, so the runner state is unknown. Check the inverter display and the PC.", "deadman", "ADDED"),
     # 23 Dec 2026 (ramp23, ha-fixes): the WARN that comes before the INFO reminder: from day 23 to day 30 after the last passed drill; {days} is the whole number of days (the oracle examples use 24)
     "ALR_DRILL_EXPIRING": ("WARN", "The alert drill is {days} days old and expires at 30 days, when unattended Gentle charging stops. Run the alert drill again before then.", None, "ADDED"),
+    # 25 Dec 2026 (ramp25, D10): the three phone alarms of the Dump spec 6.1. Each has its own text; none lowers an existing level (the WARN ALR_DUMP_OVERDUE and the ALARM ALR_BASELINE_TICK_OVERDUE stay).
+    # 26 Dec 2026 (pull request 95, owner decision D-10 of 26 Dec ~17:00 UTC): the inverter words of these alarms are the FINAL EMERGENCY WORDING, read from the owner's photographs of his own inverter (gear icon, SYSTEM MODE, then the
+    # System1 tab for the export page or the System2 tab for the timer table), in the short form that fits the 200 character limit of a phone alarm. System1 says 'Normal setting, not export off' (it puts the normal solar-export setting back and is not
+    # an export-off switch); System2 names the Grid box (ticked or NOT ticked) and the SOC target (a percent figure, written 'SOC N percent') separately and never calls the percent figure a Grid setting. The vendor app is not named (the logger stick that served it was retired).
+    # The project's own select options Allow Export, Essentials and Zero Export (register 244) are entity values and never appear in an alarm text. ALR_FREE_POWER_DONGLE_LOST has its own entry so that the lab pins it too.
+    "ALR_DUMP_NOT_ENDED": ("ALARM", "Dump to Grid is 15 min past its end; stop failed. Inverter: gear icon, SYSTEM MODE, System1. Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. OK.", "hazard", "ADDED"),
+    "ALR_DUMP_DONGLE_LOST": ("ALARM", "Dongle lost 5 min in Dump to Grid; sale may go on. Inverter: gear icon, SYSTEM MODE, System1. Normal setting, not export off: Zero Export and Solar Export ticked, Limit to Load Only NOT ticked. OK.", "hazard", "ADDED"),
+    "ALR_FREE_POWER_DONGLE_LOST": ("ALARM", "Dongle lost in Free Power; grid charge may go on. Inverter: gear icon, SYSTEM MODE, System2. Night charge row: Grid box ticked, SOC 100 percent. Other rows: Grid box NOT ticked, SOC 0 percent. OK.", "hazard", "ADDED"),
+    "ALR_NIGHT_CHARGE_OFF": ("ALARM", "A Grid box is still NOT ticked after a stop, so tonight's cheap charge may not run. Open the Recovery panel, then the inverter: gear icon, SYSTEM MODE, System2. Night charge row: Grid box ticked.", "hazard", "ADDED"),
 }
 # 23 Dec 2026 (ramp23, ha-fixes): the second text of ALR_RECOVERY_REQUIRED. It is used ONLY while the recovery state is PROTECTING with the reason OWNER_RESTORE and the F4 stop is neither pending, unconfirmed nor unreadable
 # (the restore the owner asked for is just starting; the level stays ALARM); every other case keeps the contract text above, word for word. Same wording rules as every text of the table.
@@ -65,6 +74,26 @@ def text_problems(text: str, limit: int = 200) -> list[str]:
     if m:
         out.append(f"advice word {m.group(0)!r}")
     return out
+
+
+# ramp25 round 3 (DEF-R3-NIGHT): the texts of input_text.ecco_nightly_last_result. Before the gentle-ha lane ANY non-empty text meant "the night is told". Now a request that is still open leaves an
+# interim text (REQUESTING hh:mm - ... just before the guarded start is asked, WAITING hh:mm - ... during the 5 minute wait of the single retry; ASKED hh:mm - ... is a REAL interim text of the gentle-ha lane (round 3): the nightly
+# start writes it into input_text.ecco_nightly_last_result just before it records the attempt, and ecco_nightly_pending_cleanup turns an ASKED that nothing replaced into SKIPPED INTERRUPTED after 30 minutes; the tonight
+# sensor has an ASKED state of its own, which is a different thing) and the final text follows (STARTED, SKIPPED ..., FINISHED, ENDED ...). A suite that waits for the result must wait for a FINAL text, and
+# a skip told by the once-only notice has two reasons: SKIPPED MISSED (the due time passed before the first trusted time) and SKIPPED INTERRUPTED (Home Assistant restarted inside a request).
+NIGHTLY_OPEN_PREFIXES = ("REQUESTING", "WAITING", "ASKED")
+NIGHTLY_TOLD_SKIP_PREFIXES = ("SKIPPED MISSED", "SKIPPED INTERRUPTED")
+
+
+def nightly_text_final(res) -> bool:
+    """True when the helper holds a text that tells how tonight's request ended; False for nothing yet (None, empty, unknown, unavailable) and for an interim text of a request that is still open."""
+    r = str(res if res is not None else "").strip()
+    return r not in ("", "None", "unknown", "unavailable") and not r.startswith(NIGHTLY_OPEN_PREFIXES)
+
+
+def nightly_skip_told(res) -> bool:
+    """True when the text is the once-only notice of a night that was not requested (SKIPPED MISSED or SKIPPED INTERRUPTED)."""
+    return str(res if res is not None else "").startswith(NIGHTLY_TOLD_SKIP_PREFIXES)
 
 
 def push_class(call: dict) -> str:

@@ -726,7 +726,7 @@ reason_codes:
     meaning: "Export mode is Allow Export while the saved profile uses Zero Export; this setting cannot be saved as a fallback."
     source_signal: "ecco_fallback_status_code (drift_export)"
     likely_cause: "Register 244 was changed to Allow Export after the profile was saved."
-    safe_diagnostic_step: "Change the export mode back in Manual Controls."
+    safe_diagnostic_step: "Change the export mode back in Manual Controls (ECCO's own export setting, not a box on the inverter screen)."
     blocks_manual_control: false
     affects_forecast: false
 

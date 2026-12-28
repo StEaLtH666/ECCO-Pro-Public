@@ -1,6 +1,7 @@
 // Pure-logic tests: configuration, the ACS1 contract parsers, the phrase, the editor state machine, eligibility, Undo and spacing.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { outdatedPhrases, productionViolations } from "../../ecco-design/src/wording.ts";
 
 import {
   ACK_PHRASE,
@@ -41,6 +42,7 @@ import {
   rawFromDisplay,
   referencedIds,
   refusalHint,
+  SHADOW_REFUSAL_HINT,
   reviewCall,
   slotIds,
   slotView,
@@ -721,5 +723,14 @@ describe("freshness and value texts", () => {
     assert.equal(v.ageSeconds, null, "no timestamp: freshness cannot be verified");
     assert.ok(!v.fresh);
     assert.equal(v.currentBy, "poll", "a value without any timestamp is still current by the poll when available");
+  });
+});
+
+describe("the refusal hint", () => {
+  it("carries none of the retired phrases the Production and Geek dashboards may not show", () => {
+    assert.deepEqual(outdatedPhrases(SHADOW_REFUSAL_HINT), []);
+    assert.deepEqual(productionViolations(SHADOW_REFUSAL_HINT), []);
+    assert.match(SHADOW_REFUSAL_HINT, /supervised dongle reboot/);
+    assert.ok(SHADOW_REFUSAL_HINT.length <= 200);
   });
 });

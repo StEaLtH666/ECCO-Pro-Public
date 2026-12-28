@@ -259,6 +259,8 @@ home_assistant_packages:
   # Dongle lost during a lease - rrb1 (READ-ONLY; NOT installed, NOT LIVE-PROVEN). Two automations: when a Free Power or Dump to Grid lease (or the restore a start that failed half-way still owes: Snapshot Valid or Operation In Progress on with Active off) was reported and the dongle's telemetry has then stayed offline for 5 minutes,
   # ONE persistent notification says that no firmware guard may be running and what the owner can do; it dismisses itself when telemetry returns. It presses and writes nothing. Install = copy the file, check the
   # configuration and RELOAD the Automations; no restart, which is why restart_required is false here.
+  # Ramp25 round 3 (26 Dec 2026; still NOT installed): the notice now sends the owner to the inverter DISPLAY, no longer to the vendor app (the logger stick that served the app was retired and ECCO is the only external manager).
+  # The words are the final inverter wording of 26 Dec 2026, read from the owner's photographs of his own inverter (gear icon, SYSTEM MODE, then the System1 tab for a Dump or the System2 tab for Free Power). Nothing else changes: read-only, a reload, no restart.
   - source: home-assistant/packages/ecco_dongle_lost_alert.yaml
     destination: /config/packages/ecco_dongle_lost_alert.yaml
     method: ssh_file_copy
@@ -272,6 +274,7 @@ home_assistant_packages:
     method: ssh_file_copy
     restart_required: true
   # Alert path helpers and timers - wp2a (helpers only; the latches, the drill record and the runner dead-man timers; no initial values).
+  # Ramp25 round 3 (26 Dec 2026): a comment only. It says why a power cut can bring a latch back from an old copy of Home Assistant's state file and how ecco_alerts.yaml now closes that gap. No helper is added or changed.
   - source: home-assistant/packages/ecco_alert_helpers.yaml
     destination: /config/packages/ecco_alert_helpers.yaml
     method: ssh_file_copy
@@ -279,12 +282,19 @@ home_assistant_packages:
   # Alert path scripts - wp2a: script.ecco_alert_raise (the ONLY entry to the alert channels), the escalation loop, the phone / audible / persistent / second-contact channels, the owner's reset and the drill. The
   # phone channel names the PLACEHOLDER target notify.mobile_app_OWNER_PHONE: the reviewed installer substitutes the owner's phone from a secret; until then the phone channel fails inside its own script only.
   # The audible device and the second contact are inert until the owner names them. Calls no dongle service.
+  # Ramp25 (25 and 26 Dec 2026): the quiet re-list of the start-up resync also turns the latch of a still-true ALARM or CRITICAL on again (it only ever turns a latch on); the owner's reset also refuses while a Dump to Grid is still
+  # on more than 15 minutes after its planned end; the reset list names the four new alarm keys. The escalation loop cap (240 repeats, about 2 hours) is unchanged and stays an owner decision.
   - source: home-assistant/packages/ecco_alert_scripts.yaml
     destination: /config/packages/ecco_alert_scripts.yaml
     method: ssh_file_copy
     restart_required: true
   # Alerts - wp2a: the condition sensors and the automations of the 20 alert keys, the runner dead-man receiver (webhook id from secrets.yaml key ecco_alert_webhook_id, never in a repository), the phone
   # acknowledgement and the 60 s resync. Calls no dongle service.
+  # Ramp25 (25 and 26 Dec 2026; NOT installed, NOT LIVE-PROVEN): four new phone ALARMS: ALR_DUMP_NOT_ENDED (a Dump to Grid still on 15 minutes after its planned end), ALR_DUMP_DONGLE_LOST and ALR_FREE_POWER_DONGLE_LOST (the dongle lost
+  # for 5 minutes while a Dump or a Free Power lease was reported on) and ALR_NIGHT_CHARGE_OFF (tonight's cheap charge stays switched off after a stop). Their inverter words are final (26 Dec 2026, from the owner's photographs); he is shown them before the supervised runs. A new automation,
+  # ecco_alert_latch_persist, asks Home Assistant to write its own state file one second after an alert latch or an owner permission changes, and the start-up resync turns the latch of a still-true ALARM or CRITICAL back on after a
+  # power cut (it never turns one off). ALR_READINESS_LOST also reads sensor.ecco_gentle_tonight: it stays quiet while tonight reads READY or IDLE, while the Gentle charge runs and while a supervised Free Power or Dump to Grid
+  # run is on (exactly one lease flag on, the four Gentle flags off) and the tonight record lists only blockers the lease itself causes while the plan inputs (registers 230 and 210, the import ceiling, the staged limits and the aim buffer) read as numbers inside their ranges (an unreadable or impossible input still warns); with no lease flag on it is also quiet for a busy house (NO_HEADROOM is the only blocker and the start headroom and the floor read as numbers; any other word or an unreadable input still warns), and its message names the real tonight blockers. The 11 kW import alert stays a WARNING. Calls no dongle service.
   - source: home-assistant/packages/ecco_alerts.yaml
     destination: /config/packages/ecco_alerts.yaml
     method: ssh_file_copy
@@ -293,11 +303,15 @@ home_assistant_packages:
   # (ALR_FREE_POWER_RUN, _END, _RESTORE_OWED and _OVERDUE and the four Dump to Grid twins), INFO or WARN only (no ALARM, no CRITICAL, no latch). The ONLY service it calls is script.ecco_alert_raise; it defines no helper and presses, arms, writes and stages nothing. Needs
   # ecco_alert_helpers.yaml, ecco_alert_scripts.yaml (its reset list names the eight keys) and the two schedule packages (the last-result texts it watches: FAILED, MISSED, BLOCKED, UNCONFIRMED, STARTED, ARMED and STARTING must stay as they are). Install = copy the file and
   # reload Template entities and Automations; it needs no restart of its own (the bundled install restarts Home Assistant once for the other packages).
+  # Ramp25 round 3 (26 Dec 2026): the two restore-owed sensors keep a notice that already stands when a button press leaves a REJECTED status or the link to the dongle drops; they never START a notice on such a text, and an
+  # unreadable flag never starts one either. Still read-only, still INFO and WARN only, still no restart of its own.
   - source: home-assistant/packages/ecco_session_outcome_alerts.yaml
     destination: /config/packages/ecco_session_outcome_alerts.yaml
     method: ssh_file_copy
     restart_required: false
   # Gentle readiness and LEGACY_WRITERS_RETIRED - wp2a: replaces the per-session arm and the legacy-writer acknowledgement as the START precondition (the old helpers stay, deprecated). Read-only.
+  # Ramp25 round 3 (26 Dec 2026): a new blocker, RESTORE_MODE_NOT_FULL, on the UNATTENDED list only (listed last): an unattended night is not ready unless the dongle's recovery mode reads FULL (stop-only, unreadable and anything else fail).
+  # It only adds a refusal: the attended list, every older blocker and their order are unchanged. A start by hand with the commissioning session off and the unattended switch on reads the unattended list, so it is refused too until the mode is FULL.
   - source: home-assistant/packages/ecco_readiness.yaml
     destination: /config/packages/ecco_readiness.yaml
     method: ssh_file_copy
@@ -318,6 +332,10 @@ home_assistant_packages:
   # recovery latch, readiness, an override, an open lease, a missed run (R9) and a clock change. It REQUESTS only: no register, no dongle button, no END, Force, Accept or recovery call. Needs the Gentle package, ecco_plan_helpers.yaml,
   # ecco_time_trust.yaml and the safety package of work package WP2 (latch HA-001, readiness HA-005, the automation switch and the commissioning session switch); without them every condition reads unavailable and nothing is asked. Install with a FULL
   # Home Assistant restart: the R9 capture of the start time runs on the start event only.
+  # Ramp25 (gentle-ha, 25 and 26 Dec 2026): sensor.ecco_gentle_tonight answers 'is tonight ready?' at any hour (READY, NOT_READY, ASKED, IDLE, with the blockers, the window, the target, the dongle's recovery mode and one plain sentence;
+  # DECISION_OPEN means a Gentle stop or restore waits for the owner). Two automations note the start of the night's lease and report how it ended (FINISHED, ENDED EARLY, ENDED, ENDED NOT SEEN) in input_text.ecco_nightly_last_result;
+  # the result reads ASKED while ECCO is checking, and a third automation, ecco_nightly_pending_cleanup, turns an ASKED that nothing replaced for 30 minutes into SKIPPED INTERRUPTED. All of it only reads and tells: the nightly request, its refusals
+  # and its gates are unchanged and nothing new is asked of the dongle. Install is still a full Home Assistant restart.
   - source: home-assistant/packages/ecco_gentle_nightly.yaml
     destination: /config/packages/ecco_gentle_nightly.yaml
     method: ssh_file_copy
@@ -383,6 +401,8 @@ intelligence_dashboard:
 # unchanged as its eighth view, Real House (HA7, the owner's final dashboard decision of 16 Dec 2026): the host dashboard-guard policy (tools/ecco_dashboard_guard.py make-policy)
 # needs ONE entry for the Production file as well as the Overview's, applied to the render BEFORE the first deploy; any site layer of the shell's scene block (plate pack and routing)
 # is a decision recorded in the UI3 handover.
+# Ramp25 (26 Dec 2026): the Gentle page gains the Morning report and the Tonight list (two flat Strategy cards at the top) and the status strip links to the End page while a Free Power or Dump to Grid run is on; both only read. Nothing on the main
+# page moved and the Real House view is untouched.
 production_dashboard:
   source: home-assistant/dashboards/ecco_production.yaml
   destination: /config/ecco/dashboards/ecco_production.yaml
@@ -465,6 +485,8 @@ frontend_assets:
   # (esbuild bundle, committed dist) that registers one custom element. The scene shell hosts the others by tag name inside its own shadow root (Home Assistant's
   # loadCardHelpers), so all five must be registered as module resources before the Production dashboard is applied. Copying the files and registering the
   # resources stay deliberate manual steps (content-addressed names are the deploy tooling's).
+  # Ramp25 (26 Dec 2026): the scene shell, Charging, Exporting, Strategy and TOU Settings bundles were rebuilt from their final sources (the Controls bundle is unchanged; the status strip is plain JS and changed in place). The Strategy card gains
+  # the Morning report and the Tonight list; the Charging card and the status strip have a plain sentence for the recovery-mode blocker. Copy the new files and refresh the resources as before.
   - source: frontend/ecco-scene-shell/dist/ecco-scene-shell.js
     destination: /config/www/ecco/ecco-scene-shell.js
     method: ssh_file_copy

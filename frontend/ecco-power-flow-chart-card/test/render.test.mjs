@@ -18,7 +18,7 @@ test('a day view draws every series, the legend, the totals and the Now marker',
   assert.match(h, /<text class="nowt"[^>]*>Now<\/text>/);
   assert.equal((h.match(/data-act="legend"/g) || []).length, 5);
   assert.match(h, /Self-powered/);
-  assert.match(h, /Solar<\/span><b>6\.40 kWh/);
+  assert.match(h, /Solar<\/span><b>6\.4 kWh/);
   assert.match(h, /viewBox="0 0 640 380"/, 'L4-C3: 640 px wide gets chartHeight(640) = 380 px');
   assert.match(h, /role="img" aria-label="Power flow, /);
   assert.match(h, /Recorder history\./);

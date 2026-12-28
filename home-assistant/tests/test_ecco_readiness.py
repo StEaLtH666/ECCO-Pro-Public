@@ -2,7 +2,8 @@
 
   [0] static      read-only package: no automation, no script, no service call; two owner helpers without `initial`; the entity ids of HA-003..HA-009; ASCII, LF
   [1] stage       LEGACY_WRITERS_RETIRED stages 0 to 3 from the WP4 inputs, the owner's statement and the unexplained-change time; unreadable inputs read as 0
-  [2] tokens      each of the sixteen readiness tokens fails alone on exactly its condition, and an unreadable input fails its token (fixed order)
+  [2] tokens      each of the sixteen readiness tokens fails alone on exactly its condition, and an unreadable input fails its token (fixed order); ramp25 R3: RESTORE_MODE_NOT_FULL, the
+                  seventeenth, fails the UNATTENDED list only (the dongle's restore mode must read FULL), with an in-memory mutation battery
   [3] states      NOT_READY / ATTENDED_READY / UNATTENDED_READY and which list the blockers sensor shows
   [4] firmware    the identity token: major equal and minor at least the expected one
   [5] never       readiness never reads the deprecated arm or acknowledgement
@@ -47,15 +48,31 @@ STAGE = "sensor.ecco_readiness_legacy_stage"
 RET = "binary_sensor.ecco_readiness_legacy_writers_retired"
 ORDER = ["AUTOMATION_DISABLED", "RECOVERY_LATCH", "DONGLE_UNAVAILABLE", "FIRMWARE_NOT_R1", "SUPERVISION_UNSTABLE", "URM_NOT_READY", "PROFILE_NOT_VALID",
          "LIVE_NOT_MATCH", "IMPORT_DATA_UNTRUSTED", "OVERRIDE_ACTIVE", "PLAN_INVALID", "NO_HEADROOM", "LEGACY_NOT_RETIRED", "OWNER_NOT_PRESENT",
-         "UNATTENDED_NOT_ALLOWED", "ALERT_DRILL_STALE"]
+         "UNATTENDED_NOT_ALLOWED", "ALERT_DRILL_STALE", "RESTORE_MODE_NOT_FULL"]
+RM = f"sensor.{D}_ecco_recovery_mode"
 
 # the packages the readiness reads: the gate (latch, stamp) and the alert path (path ready), plus the readiness package itself
 NAMES = ("ecco_recovery_gate", "ecco_alert_helpers", "ecco_alert_scripts", "ecco_alerts", "ecco_readiness")
 
 
-def ready_world(session=True, stage=1, unattended=False, drill=True, **kw):
-    """A world in which an attended start is READY (every owner switch on, stage 1) unless a keyword says otherwise."""
-    s = W.wp2_world(*NAMES, **kw)
+def readiness_world(text, datetime_default=None):
+    """The same world as W.wp2_world(*NAMES) with the readiness package taken from `text` (a mutant of it) instead of the file."""
+    sim = W.Sim(datetime_default=datetime_default)
+    sim.load(*[str(PKG.parent / f"{n}.yaml") for n in NAMES if n != "ecco_readiness"])
+    sim.load(yaml.load(text, Loader=W._Loader))
+    for eid, val in W.NORMAL.items():
+        sim.states.setdefault(eid, (val, {}))
+    sim.services["notify.mobile_app_OWNER_PHONE"] = True
+    sim.start()
+    sim.settle()
+    return sim
+
+
+def ready_world(session=True, stage=1, unattended=False, drill=True, text=None, **kw):
+    """A world in which an attended start is READY (every owner switch on, stage 1) unless a keyword says otherwise. `text`: a mutant of the readiness package.
+    ramp25 R3: the dongle's restore mode reads FULL (the unattended list needs it; the shared state pack of _wp2_sim.py does not carry it)."""
+    s = W.wp2_world(*NAMES, **kw) if text is None else readiness_world(text, kw.get("datetime_default"))
+    s.set(RM, "FULL")
     s.set("input_boolean.ecco_gentle_automation_enabled", "on")
     s.set("input_boolean.ecco_commissioning_session", "on" if session else "off")
     s.set("input_boolean.ecco_gentle_unattended_allowed", "on" if unattended else "off")
@@ -180,10 +197,79 @@ for tok, ent, val in (("UNATTENDED_NOT_ALLOWED", "input_boolean.ecco_gentle_unat
     s.set_state(ent, val)
     check(f"{tok}: fails the unattended mode (named in the attribute; the sensor shows the attended list)", s.state(READY) == "NOT_READY"
             and tok in s.states[READY][1]["unattended_blockers"].split(","), f"{s.state(READY)} {s.states[READY][1]}")
+# ramp25 R3: RESTORE_MODE_NOT_FULL, the unattended list only, listed last. FULL is the one value that passes; anything else, an unreadable mode included, fails (fail closed).
+s = ready_world(session=False, stage=2, unattended=True)
+check("RESTORE_MODE_NOT_FULL: with the restore mode FULL the unattended night is UNATTENDED_READY and nothing is listed", s.state(READY) == "UNATTENDED_READY" and s.states[READY][1]["unattended_blockers"] == "NONE", str(s.states[READY][1]))
+for val in ("PROTECT_ONLY", "unavailable", "unknown", "", "full", "junk"):
+    s = ready_world(session=False, stage=2, unattended=True)
+    s.set_state(RM, val)
+    ub = s.states[READY][1]["unattended_blockers"].split(",")
+    check(f"RESTORE_MODE_NOT_FULL: the restore mode {val!r} makes the unattended night NOT_READY with that token alone, and the blockers sensor shows it",
+          s.state(READY) == "NOT_READY" and ub == ["RESTORE_MODE_NOT_FULL"] and s.state(BLK) == "RESTORE_MODE_NOT_FULL", f"{s.state(READY)} {ub} {s.state(BLK)}")
+s = ready_world(session=False, stage=2, unattended=True)
+s.set_state("input_datetime.ecco_alert_drill_passed_at", "1970-01-01 00:00:00")
+s.set_state(RM, "PROTECT_ONLY")
+check("RESTORE_MODE_NOT_FULL: it is the LAST token of the unattended list (after ALERT_DRILL_STALE) and is never in the attended list",
+      s.states[READY][1]["unattended_blockers"].split(",") == ["ALERT_DRILL_STALE", "RESTORE_MODE_NOT_FULL"] and "RESTORE_MODE_NOT_FULL" not in s.states[READY][1]["attended_blockers"].split(","), str(s.states[READY][1]))
+for val in ("PROTECT_ONLY", "unavailable"):
+    s = ready_world(session=True, stage=1)
+    s.set_state(RM, val)
+    check(f"RESTORE_MODE_NOT_FULL: an ATTENDED night is exactly as before with the restore mode {val!r}: ATTENDED_READY, no blocker, the token is not in the attended list",
+          s.state(READY) == "ATTENDED_READY" and s.state(BLK) == "NONE" and "RESTORE_MODE_NOT_FULL" not in s.states[READY][1]["attended_blockers"].split(","), f"{s.state(READY)} {s.states[READY][1]}")
+    s = ready_world(session=True, stage=2, unattended=True)
+    s.set_state(RM, val)
+    check(f"RESTORE_MODE_NOT_FULL: with the session on and unattended allowed the night is ATTENDED_READY (never UNATTENDED_READY) while the restore mode reads {val!r}; the attended list is empty",
+          s.state(READY) == "ATTENDED_READY" and s.states[READY][1]["attended_blockers"] == "NONE" and s.states[READY][1]["unattended_blockers"] == "RESTORE_MODE_NOT_FULL", f"{s.state(READY)} {s.states[READY][1]}")
 s = ready_world(session=False, stage=2, unattended=True)
 s.set_state("sensor.ecco_gentle_effective_target_soc", "unavailable")
 check("with the session off and unattended allowed the blockers sensor shows the unattended list", s.state(BLK) == "PLAN_INVALID", s.state(BLK))
+# an evaluation that holds only the fifteen older facts (the new one missing) is incomplete: NOT_READY, READINESS_UNREADABLE (fail closed)
+s15 = ready_world(session=True)
+s15.entities = [e for e in s15.entities if e.unique_id != "ecco_readiness_gentle_core"]
+s15.states.pop("sensor.ecco_readiness_gentle_core")
+s15.set_state("sensor.ecco_readiness_gentle_core", "OK", {"fails": {k: False for k in ORDER if k not in ("LEGACY_NOT_RETIRED", "RESTORE_MODE_NOT_FULL")}})
+check("RESTORE_MODE_NOT_FULL: an evaluation with only the fifteen older facts reads NOT_READY with READINESS_UNREADABLE (the new fact is part of a complete evaluation)", s15.state(READY) == "NOT_READY" and s15.state(BLK) == "READINESS_UNREADABLE", f"{s15.state(READY)} {s15.state(BLK)}")
 check("the attributes carry both lists", s.states[READY][1]["attended_blockers"].split(",")[-1] == "OWNER_NOT_PRESENT" and s.states[READY][1]["unattended_blockers"] == "PLAN_INVALID", str(s.states[READY][1]))
+
+# ramp25 R3: single changes of the new token, each caught by the scenario written for it (the readiness package is taken from memory, never written)
+T.section("2b mutation: RESTORE_MODE_NOT_FULL")
+
+
+def scn_restore(text: str) -> list[str]:
+    """Two worlds: the unattended night (FULL, then PROTECT_ONLY, then unreadable) and the attended night (the same restore mode, then an evaluation without the new fact)."""
+    out = []
+    s = ready_world(session=False, stage=2, unattended=True, text=text)
+    if s.state(READY) != "UNATTENDED_READY":
+        out.append("not ready with FULL")
+    for val in ("PROTECT_ONLY", "unavailable"):
+        s.set_state(RM, val)
+        if not (s.state(READY) == "NOT_READY" and s.states[READY][1]["unattended_blockers"].split(",") == ["RESTORE_MODE_NOT_FULL"]):
+            out.append(f"restore mode {val}: {s.state(READY)} {s.states[READY][1]['unattended_blockers']}")
+    s = ready_world(session=True, stage=1, text=text)
+    s.set_state(RM, "PROTECT_ONLY")
+    if not (s.state(READY) == "ATTENDED_READY" and s.state(BLK) == "NONE" and "RESTORE_MODE_NOT_FULL" not in s.states[READY][1]["attended_blockers"].split(",")):
+        out.append(f"the attended night changed: {s.state(READY)} {s.state(BLK)}")
+    s.entities = [e for e in s.entities if e.unique_id != "ecco_readiness_gentle_core"]
+    s.states.pop("sensor.ecco_readiness_gentle_core")
+    s.set_state("sensor.ecco_readiness_gentle_core", "OK", {"fails": {k: False for k in ORDER if k not in ("LEGACY_NOT_RETIRED", "RESTORE_MODE_NOT_FULL")}})
+    if not (s.state(READY) == "NOT_READY" and s.state(BLK) == "READINESS_UNREADABLE"):
+        out.append(f"an incomplete evaluation is accepted: {s.state(READY)} {s.state(BLK)}")
+    return out
+
+
+def run_mutant(label: str, old: str, new: str, count: int = 1) -> None:
+    assert TEXT.count(old) == count, f"mutant {label}: the old text occurs {TEXT.count(old)} times"
+    problems = scn_restore(TEXT.replace(old, new))
+    check(f"2b mutant caught: {label}", bool(problems), "the scenario still passed with the mutant" if not problems else "")
+
+
+check("2b the scenario passes on the real package (so a caught mutant is the mutant's doing)", scn_restore(TEXT) == [], str(scn_restore(TEXT)))
+run_mutant("the new fact never fails", "states('sensor.ecco_clock_dongle_ecco_recovery_mode') != 'FULL'", "false")
+run_mutant("an unreadable restore mode passes (only PROTECT_ONLY fails)", "states('sensor.ecco_clock_dongle_ecco_recovery_mode') != 'FULL'", "states('sensor.ecco_clock_dongle_ecco_recovery_mode') == 'PROTECT_ONLY'")
+run_mutant("the token is also in the ATTENDED list", "'LEGACY_NOT_RETIRED', 'OWNER_NOT_PRESENT'] -%}", "'LEGACY_NOT_RETIRED', 'OWNER_NOT_PRESENT', 'RESTORE_MODE_NOT_FULL'] -%}")
+run_mutant("the token is listed but not counted (the state stays UNATTENDED_READY)", "            {%- if f['RESTORE_MODE_NOT_FULL'] != false -%}{%- set ns.u = ns.u + 1 -%}{%- endif -%}\n", "")
+run_mutant("the token is counted but not listed", "'ALERT_DRILL_STALE', 'RESTORE_MODE_NOT_FULL'] -%}", "'ALERT_DRILL_STALE'] -%}")
+run_mutant("an evaluation without the new fact is accepted (the length guard is back to 15)", "(f | length) < 16", "(f | length) < 15", 3)
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------------------- [3] states
 T.section("3 the three states")

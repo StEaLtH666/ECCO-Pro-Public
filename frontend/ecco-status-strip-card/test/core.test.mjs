@@ -274,7 +274,36 @@ test('readiness texts and blockers in plain words, with unknown tokens tolerated
   m = derive({ readiness: 'WEIRD' });
   assert.match(m.tonight.readinessText, /^Readiness WEIRD$/);
   for (const t of Object.keys(card.BLOCKER_TEXT)) assert.ok(card.BLOCKER_TEXT[t].length < 90, t);
-  assert.equal(Object.keys(card.BLOCKER_TEXT).length, 17, 'the contract lists 17 readiness tokens');
+  // the contract lists 17 readiness tokens and, since ramp25 round 3, an 18th for the unattended list: RESTORE_MODE_NOT_FULL (see the next test)
+  assert.equal(Object.keys(card.BLOCKER_TEXT).length, 18, 'the 17 contract tokens and RESTORE_MODE_NOT_FULL');
+});
+
+test('RESTORE_MODE_NOT_FULL (unattended list only): plain words in the headline and the tonight line; an ordinary note, never a safety alarm', () => {
+  const words = 'the dongle recovery mode is not FULL (set it to FULL in the Recovery panel)';
+  assert.equal(card.BLOCKER_TEXT.RESTORE_MODE_NOT_FULL, words);
+  // the owner's word is recovery mode (the Recovery panel button reads "Set recovery mode FULL"): no blocker sentence says restore mode
+  assert.match(words, /recovery mode/);
+  for (const w of Object.values(card.BLOCKER_TEXT)) assert.doesNotMatch(w, /restore mode/i, w);
+  assert.equal(card.blockerText('RESTORE_MODE_NOT_FULL'), words);
+  assert.doesNotMatch(card.blockerText('RESTORE_MODE_NOT_FULL'), /condition|RESTORE_MODE/);
+  // alone: the first reason in the headline, the same words in the tonight line
+  const m = derive({ readiness: 'NOT_READY', readiness_blockers: 'RESTORE_MODE_NOT_FULL' });
+  assert.equal(m.level, 'notice');
+  assert.equal(m.headline, `ECCO is watching, but Gentle charging is not ready: ${words}.`);
+  assert.equal(m.tonight.readinessText, `Not ready: ${words}`);
+  assert.equal(m.posture, null);
+  // listed last, as the package lists it: it is the first reason only when nothing before it fails, and it is counted when it is not the first
+  const last = derive({ readiness: 'NOT_READY', readiness_blockers: 'ALERT_DRILL_STALE,RESTORE_MODE_NOT_FULL' });
+  assert.equal(last.tonight.readinessText, `Not ready: the alert drill is more than 30 days old; ${words}`);
+  const third = derive({ readiness: 'NOT_READY', readiness_blockers: 'UNATTENDED_NOT_ALLOWED,ALERT_DRILL_STALE,RESTORE_MODE_NOT_FULL' });
+  assert.match(third.tonight.readinessText, /\(and 1 more\)$/);
+  // it is not one of the safety-footing blockers: the owner's calm protection posture (Gentle automation off) is not turned amber by it
+  assert.equal(card.SAFETY_BLOCKERS.includes('RESTORE_MODE_NOT_FULL'), false);
+  const calm = derive({ readiness: 'NOT_READY', readiness_blockers: 'AUTOMATION_DISABLED,RESTORE_MODE_NOT_FULL' });
+  assert.equal(calm.level, 'ok');
+  assert.equal(calm.posture, 'protection');
+  // ready states never print it
+  assert.equal(derive({ readiness: 'UNATTENDED_READY', readiness_blockers: 'NONE' }).tonight.readinessText, 'Ready to run unattended');
 });
 
 test('tonight: target range, basis texts and the intelligence chip', () => {

@@ -374,7 +374,8 @@ check("the subline template has exactly one C3 line", text.count(SUB_LINE_ELIF) 
 b3_sub = template_entities(load_text(text.replace(SUB_LINE_ELIF, "")))["ecco_fallback_status"]["attributes"]["subline"]
 B3_SUBLINE_SHA256 = "d287d6a8244e035575122c03c5f144dadc8bcdba55ceee31a10c04e603b0f488"
 _b3_sub_private = template_entities(load_text(_pub0.private_view_edited(   # PUB0: the private template's pin, same line edit
-    "home-assistant/packages/ecco_fallback_status.yaml", text, {SUB_LINE_ELIF[:-1]: None})))["ecco_fallback_status"]["attributes"]["subline"]
+    "home-assistant/packages/ecco_fallback_status.yaml", _pex.as_of_pub0("home-assistant/packages/ecco_fallback_status.yaml", text),   # PEX (rmp26b): the FB-B3 subline pin reads the package AS OF pub0
+    {SUB_LINE_ELIF[:-1]: None})))["ecco_fallback_status"]["attributes"]["subline"]
 check("without that line the subline template is the FB-B3 one (sha256), so no other subline moved", sha(_b3_sub_private) == B3_SUBLINE_SHA256, sha(_b3_sub_private))
 OLD_DISPLAY_TEXT = text.replace(", 'shadow_episode': 'Shadow Recovery'}", "}")
 check("the display lookup differs from FB-B3 only by the one shadow_episode word", OLD_DISPLAY_TEXT != text)

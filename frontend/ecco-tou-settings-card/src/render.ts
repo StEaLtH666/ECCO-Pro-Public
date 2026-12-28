@@ -213,7 +213,7 @@ function effectLine(d: Draft, v: SlotView, valid: boolean): string {
   const dumpNote = d.setting === "charge_source" && d.value.trim() === "Grid"
     ? " A slot with a charge source set makes a scheduled Dump to Grid whose window overlaps it refuse at start (no health alert counts that refusal)."
     : "";
-  return `<p>Slot ${d.slot} ${esc(SETTING_LABEL[d.setting])} <strong>${esc(current)} &rarr; ${esc(target)}</strong> (register ${reg}). Rewritten unchanged: ${esc(unchanged.join(", "))}.</p><p class="small">${esc(fallbackNote)}${esc(dumpNote)} Do not use SmartDeye or the inverter&#39;s own panel until the edit is finished.</p>`;
+  return `<p>Slot ${d.slot} ${esc(SETTING_LABEL[d.setting])} <strong>${esc(current)} &rarr; ${esc(target)}</strong> (register ${reg}). Rewritten unchanged: ${esc(unchanged.join(", "))}.</p><p class="small">${esc(fallbackNote)}${esc(dumpNote)} Do not use the inverter&#39;s own panel until the edit is finished.</p>`;
 }
 
 function renderEditor(input: PanelInput, d: Draft): string {
