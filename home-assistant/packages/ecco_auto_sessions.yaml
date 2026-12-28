@@ -702,7 +702,7 @@ automation:
 
   # A booking that is disarmed AT OR AFTER its start while nothing was pressed for it (the record still says BOOKED: a press moves it to STARTING, see ecco_lease_guard_auto.yaml) was ended before its press
   # by the gate, the owner or a restart, or its start failed without a press (the dongle offline for the whole retry window). The schedule's own start script writes how that attempt ended into the shared
-  # result text (input_text.ecco_free_power_schedule_last_result): BLOCKED, CANCELLED or MISSED mean a start that somebody stopped before the press (closed here as CANCELLED: no verdict, nothing paused);
+  # result text (the Free Power schedule's last result helper): BLOCKED, CANCELLED or MISSED mean a start that somebody stopped before the press (closed here as CANCELLED: no verdict, nothing paused);
   # anything else (FAILED, an arm that never came, a text nobody wrote) leaves the booking BOOKED and it is judged NOT CLEAN at its deadline. The outcome is read ONCE, here, when the booking is disarmed and the
   # start script has finished, and stored in the booking record, so that the verdict never depends on the shared text at the deadline (review finding FPD-10: an owner who later arms and cancels his own run
   # writes CANCELLED into the same text, which used to excuse a failed automatic start). Only the arranger's own booking counts: the schedule's start must still be the booked start when the helper turns
